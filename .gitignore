@@ -38,4 +38,9 @@ yarn-error.*
 
 # generated native folders
 /ios
-/android
+
+# /android is intentionally tracked, not ignored: it carries hand-added
+# native code (NewPipeExtractor integration, the YtExtractor native module)
+# that `expo prebuild` cannot regenerate. Do NOT run `expo prebuild` again
+# on this project without backing up android/ first — it would wipe that
+# work. See conversation.md.
