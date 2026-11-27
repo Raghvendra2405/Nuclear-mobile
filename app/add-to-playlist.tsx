@@ -1,17 +1,23 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { FlatList, Pressable, Text, TextInput, View } from 'react-native';
 
 import { EmptyState } from '../src/components/EmptyState';
 import { ScreenHeader } from '../src/components/ScreenHeader';
+import { recall } from '../src/playback/queueRegistry';
 import { useNowPlaying } from '../src/stores/nowPlaying';
 import { usePlaylists } from '../src/stores/playlists';
 import { colors } from '../src/theme';
 
 export default function AddToPlaylistScreen() {
   const router = useRouter();
-  const track = useNowPlaying((s) => s.track);
+  const { id } = useLocalSearchParams<{ id?: string }>();
+  const nowPlaying = useNowPlaying((s) => s.track);
+  // A specific track (e.g. from a TrackRow's "add to playlist" action) takes
+  // priority; falls back to whatever's currently playing (the player screen's
+  // own "add to playlist" button doesn't pass an id).
+  const track = (id ? recall(id) : undefined) ?? nowPlaying;
   const playlists = usePlaylists((s) => s.playlists);
   const addTrack = usePlaylists((s) => s.addTrack);
   const create = usePlaylists((s) => s.create);

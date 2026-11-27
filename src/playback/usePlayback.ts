@@ -1,5 +1,6 @@
 import type { Track } from '@nuclearplayer/model';
 import { useCallback, useEffect, useState } from 'react';
+import { ToastAndroid } from 'react-native';
 import TrackPlayer, {
   RepeatMode,
   State,
@@ -7,6 +8,7 @@ import TrackPlayer, {
 } from 'react-native-track-player';
 
 import { prefetchStream, withResolvedStream } from '../data/backend';
+import { useSyncRoom } from '../sync/store';
 import { useDownloads } from '../stores/downloads';
 import { useNowPlaying } from '../stores/nowPlaying';
 import { streamUrl, toRNTPTrack, trackId } from './mapTrack';
@@ -33,6 +35,19 @@ const REPEAT_CYCLE: RepeatMode[] = [
   RepeatMode.Track,
   RepeatMode.Queue,
 ];
+
+// A listening party drives every member's player from the room's shared
+// state (see src/sync/driver.ts) — playing something different directly
+// (outside "Add to Queue") would fight that driver instead of actually
+// playing, so it's blocked entirely rather than silently getting reverted a
+// few seconds later by the next drift correction.
+function blockedByParty(): boolean {
+  if (useSyncRoom.getState().room) {
+    ToastAndroid.show('Leave the Listening Party to play something else', ToastAndroid.SHORT);
+    return true;
+  }
+  return false;
+}
 
 // Fisher-Yates shuffle (returns a new array; leaves the input untouched).
 function shuffled<T>(items: T[]): T[] {
@@ -62,6 +77,7 @@ export function usePlayback() {
 
   // Load a list of tracks as the queue and start playing at `startIndex`.
   const playQueue = useCallback(async (tracks: Track[], startIndex = 0) => {
+    if (blockedByParty()) {return;}
     await setupPlayer();
 
     const target = tracks[startIndex];
@@ -94,6 +110,7 @@ export function usePlayback() {
 
   const playTrack = useCallback(
     async (track: Track, context?: Track[]) => {
+      if (blockedByParty()) {return;}
       // Swap in the offline download when one exists — plays without network.
       const dl = useDownloads.getState().items;
       const asPlayable = (t: Track): Track => {
@@ -150,6 +167,7 @@ export function usePlayback() {
   // the background (no recommendation filler, unlike playTrack).
   const playList = useCallback(
     async (tracks: Track[], startIndex = 0) => {
+      if (blockedByParty()) {return;}
       if (tracks.length === 0) {return;}
       // Explicit list — don't dilute it with recommendations (recs resume once
       // it ends, via the queue-ended handler).
@@ -183,7 +201,35 @@ export function usePlayback() {
     [playQueue],
   );
 
+  // Append a single track to the end of the queue without interrupting
+  // whatever's currently playing (no navigation, no radio-mode change). In a
+  // listening party, this goes to the shared room queue instead of the local
+  // player directly — the driver resolves/plays it on every member's phone.
+  const addToQueue = useCallback(async (track: Track) => {
+    if (useSyncRoom.getState().room) {
+      useSyncRoom.getState().addToQueue(track);
+      return;
+    }
+    await setupPlayer();
+    const dl = useDownloads.getState().items[trackId(track)];
+    const playable = dl?.status === 'done' && dl.track.localFile?.fileUri ? dl.track : track;
+    const resolved = streamUrl(playable) ? playable : await withResolvedStream(playable);
+    const rntp = toRNTPTrack(resolved);
+    if (!rntp) {throw new Error('Could not resolve a stream for this track');}
+    remember([asMetadata(track)]);
+    await TrackPlayer.add(rntp);
+  }, []);
+
+  // In an active listening party, playback is driven by room state (see
+  // src/sync/driver.ts) — pressing play/pause/skip locally has to go through
+  // the room so every member's player reacts, not just this one.
   const togglePlay = useCallback(async () => {
+    const room = useSyncRoom.getState().room;
+    if (room) {
+      if (room.isPlaying) {useSyncRoom.getState().pause();}
+      else {useSyncRoom.getState().play();}
+      return;
+    }
     await setupPlayer();
     const state = (await TrackPlayer.getPlaybackState()).state;
     if (state === State.Playing) {
@@ -193,12 +239,30 @@ export function usePlayback() {
     }
   }, []);
 
-  const next = useCallback(() => TrackPlayer.skipToNext().catch(() => {}), []);
-  const previous = useCallback(
-    () => TrackPlayer.skipToPrevious().catch(() => {}),
-    [],
-  );
-  const seekTo = useCallback((seconds: number) => TrackPlayer.seekTo(seconds), []);
+  const next = useCallback(() => {
+    const room = useSyncRoom.getState().room;
+    if (room) {
+      useSyncRoom.getState().skipTo(room.currentIndex + 1);
+      return;
+    }
+    return TrackPlayer.skipToNext().catch(() => {});
+  }, []);
+  const previous = useCallback(() => {
+    const room = useSyncRoom.getState().room;
+    if (room) {
+      useSyncRoom.getState().skipTo(Math.max(0, room.currentIndex - 1));
+      return;
+    }
+    return TrackPlayer.skipToPrevious().catch(() => {});
+  }, []);
+  const seekTo = useCallback((seconds: number) => {
+    const room = useSyncRoom.getState().room;
+    if (room) {
+      useSyncRoom.getState().seek(seconds * 1000);
+      return;
+    }
+    return TrackPlayer.seekTo(seconds);
+  }, []);
 
   // Cycle repeat: Off → Track (loop song) → Queue (loop all) → Off.
   const cycleRepeat = useCallback(async () => {
@@ -228,6 +292,7 @@ export function usePlayback() {
     playQueue,
     playTrack,
     playList,
+    addToQueue,
     prefetch,
     togglePlay,
     next,

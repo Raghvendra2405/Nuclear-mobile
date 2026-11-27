@@ -1,6 +1,12 @@
+import type { Track } from '@nuclearplayer/model';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { FlatList, Pressable, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
+import DraggableFlatList, {
+  type RenderItemParams,
+  ScaleDecorator,
+} from 'react-native-draggable-flatlist';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { EmptyState } from '../../src/components/EmptyState';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
@@ -16,6 +22,8 @@ export default function PlaylistDetailScreen() {
   const { playList } = usePlayback();
   const playlist = usePlaylists((s) => s.playlists.find((p) => p.id === id));
   const removePlaylist = usePlaylists((s) => s.remove);
+  const removeTrack = usePlaylists((s) => s.removeTrack);
+  const reorderTracks = usePlaylists((s) => s.reorderTracks);
 
   if (!playlist) {
     return (
@@ -42,38 +50,60 @@ export default function PlaylistDetailScreen() {
           </Pressable>
         }
       />
-      <FlatList
-        data={playlist.tracks}
-        keyExtractor={(t) => trackId(t)}
-        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32, flexGrow: 1 }}
-        ListHeaderComponent={
-          playlist.tracks.length > 0 ? (
-            <Pressable
-              onPress={() => playList(playlist.tracks, 0)}
-              className="mb-3 flex-row items-center justify-center gap-2 rounded-2xl bg-primary py-3 active:opacity-80"
-            >
-              <Ionicons name="play" size={20} color={colors.background} />
-              <Text className="text-base font-semibold" style={{ color: colors.background }}>
-                Play
-              </Text>
-            </Pressable>
-          ) : undefined
-        }
-        renderItem={({ item, index }) => (
-          <TrackRow
-            track={item}
-            index={index}
-            onPress={() => playList(playlist.tracks, index)}
-          />
-        )}
-        ListEmptyComponent={
-          <EmptyState
-            icon="musical-notes-outline"
-            title="Empty playlist"
-            subtitle="Add tracks from the player"
-          />
-        }
-      />
+      <GestureHandlerRootView style={{ flex: 1 }}>
+        <DraggableFlatList
+          data={playlist.tracks}
+          keyExtractor={(t) => trackId(t)}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32, flexGrow: 1 }}
+          onDragEnd={({ data }) => reorderTracks(playlist.id, data)}
+          ListHeaderComponent={
+            playlist.tracks.length > 0 ? (
+              <Pressable
+                onPress={() => playList(playlist.tracks, 0)}
+                className="mb-3 flex-row items-center justify-center gap-2 rounded-2xl bg-primary py-3 active:opacity-80"
+              >
+                <Ionicons name="play" size={20} color={colors.background} />
+                <Text className="text-base font-semibold" style={{ color: colors.background }}>
+                  Play
+                </Text>
+              </Pressable>
+            ) : undefined
+          }
+          renderItem={({ item, getIndex, drag, isActive }: RenderItemParams<Track>) => (
+            <ScaleDecorator>
+              <View
+                className="flex-row items-center"
+                style={{ opacity: isActive ? 0.7 : 1 }}
+              >
+                <View className="flex-1">
+                  <TrackRow
+                    track={item}
+                    index={getIndex() ?? 0}
+                    onPress={() => playList(playlist.tracks, getIndex() ?? 0)}
+                  />
+                </View>
+                <Pressable
+                  hitSlop={10}
+                  onPress={() => removeTrack(playlist.id, item)}
+                  className="px-1"
+                >
+                  <Ionicons name="close-circle-outline" size={20} color={colors.muted} />
+                </Pressable>
+                <Pressable hitSlop={10} onPressIn={drag} className="px-1">
+                  <Ionicons name="reorder-three-outline" size={22} color={colors.muted} />
+                </Pressable>
+              </View>
+            </ScaleDecorator>
+          )}
+          ListEmptyComponent={
+            <EmptyState
+              icon="musical-notes-outline"
+              title="Empty playlist"
+              subtitle="Add tracks from the player"
+            />
+          }
+        />
+      </GestureHandlerRootView>
     </View>
   );
 }

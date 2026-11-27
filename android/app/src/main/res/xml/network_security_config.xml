@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Scoped cleartext (plain http/ws, not https/wss) allowance — just localhost
+  and the Android emulator's host-loopback alias, for testing the sync server
+  on a dev machine over adb reverse/USB. Everything else keeps Android's
+  secure-by-default HTTPS-only policy. Once nuclear-sync-server is deployed
+  with TLS (wss://), this becomes unnecessary and should be removed rather
+  than widened.
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

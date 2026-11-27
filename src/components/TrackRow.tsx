@@ -1,13 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
 import { formatArtistNames, type Track } from '@nuclearplayer/model';
 import { Image } from 'expo-image';
-import { FC } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { FC, useState } from 'react';
+import { ActivityIndicator, Pressable, Text, ToastAndroid, View } from 'react-native';
 
 import { formatDuration } from '../format';
-import { thumbUrl } from '../playback/mapTrack';
+import { thumbUrl, trackId } from '../playback/mapTrack';
+import { remember } from '../playback/queueRegistry';
+import { usePlayback } from '../playback/usePlayback';
 import { colors } from '../theme';
 import { DownloadButton } from './DownloadButton';
+import { TrackActionsSheet } from './TrackActionsSheet';
 
 type TrackRowProps = {
   track: Track;
@@ -19,6 +23,21 @@ type TrackRowProps = {
 
 export const TrackRow: FC<TrackRowProps> = ({ track, index, onPress, loading }) => {
   const art = thumbUrl(track);
+  const router = useRouter();
+  const { addToQueue } = usePlayback();
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const handleAddToQueue = () => {
+    addToQueue(track)
+      .then(() => ToastAndroid.show(`Added "${track.title}" to queue`, ToastAndroid.SHORT))
+      .catch(() => ToastAndroid.show('Could not add to queue', ToastAndroid.SHORT));
+  };
+
+  const handleAddToPlaylist = () => {
+    remember([track]);
+    router.push({ pathname: '/add-to-playlist', params: { id: trackId(track) } });
+  };
+
   return (
   <Pressable
     onPress={onPress}
@@ -49,9 +68,19 @@ export const TrackRow: FC<TrackRowProps> = ({ track, index, onPress, loading }) 
     ) : (
       <>
         <Text className="text-sm text-muted">{formatDuration(track.durationMs)}</Text>
+        <Pressable hitSlop={10} onPress={() => setMenuOpen(true)}>
+          <Ionicons name="ellipsis-vertical" size={18} color={colors.muted} />
+        </Pressable>
         <DownloadButton track={track} size={20} />
       </>
     )}
+    <TrackActionsSheet
+      visible={menuOpen}
+      track={track}
+      onClose={() => setMenuOpen(false)}
+      onAddToQueue={handleAddToQueue}
+      onAddToPlaylist={handleAddToPlaylist}
+    />
   </Pressable>
   );
 };

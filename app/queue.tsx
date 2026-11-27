@@ -1,7 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
+import DraggableFlatList, {
+  type RenderItemParams,
+  ScaleDecorator,
+} from 'react-native-draggable-flatlist';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import TrackPlayer, {
   type Track as RNTPTrack,
   useActiveTrack,
@@ -15,14 +20,21 @@ const Row = ({
   track,
   active,
   onPress,
+  onRemove,
+  onDrag,
+  isActive,
 }: {
   track: RNTPTrack;
   active?: boolean;
   onPress?: () => void;
+  onRemove?: () => void;
+  onDrag?: () => void;
+  isActive?: boolean;
 }) => (
   <Pressable
     onPress={onPress}
     className="flex-row items-center gap-4 rounded-2xl px-3 py-3 active:bg-surfaceElevated"
+    style={{ opacity: isActive ? 0.7 : 1 }}
   >
     <View className="h-12 w-12 items-center justify-center overflow-hidden rounded-xl bg-surfaceElevated">
       {track.artwork ? (
@@ -48,6 +60,16 @@ const Row = ({
       </Text>
     </View>
     {active && <Ionicons name="volume-high" size={18} color={colors.primary} />}
+    {onRemove && (
+      <Pressable hitSlop={10} onPress={onRemove}>
+        <Ionicons name="close-circle-outline" size={20} color={colors.muted} />
+      </Pressable>
+    )}
+    {onDrag && (
+      <Pressable hitSlop={10} onPressIn={onDrag}>
+        <Ionicons name="reorder-three-outline" size={22} color={colors.muted} />
+      </Pressable>
+    )}
   </Pressable>
 );
 
@@ -80,47 +102,69 @@ export default function QueueScreen() {
   const current = queue[activeIndex];
   const upNext = queue.slice(activeIndex + 1);
 
-  return (
-    <View className="flex-1 bg-background">
-      <ScreenHeader title="Queue" />
-      {queue.length === 0 ? (
-        <EmptyState
-          icon="list-outline"
-          title="Queue is empty"
-          subtitle="Play something to build your queue"
+  const renderItem = ({ item, drag, isActive, getIndex }: RenderItemParams<RNTPTrack>) => {
+    const relativeIndex = getIndex() ?? 0;
+    const absoluteIndex = activeIndex + 1 + relativeIndex;
+    return (
+      <ScaleDecorator>
+        <Row
+          track={item}
+          onPress={async () => {
+            await TrackPlayer.skip(absoluteIndex);
+            await TrackPlayer.play();
+          }}
+          onRemove={async () => {
+            await TrackPlayer.remove(absoluteIndex);
+            await refresh();
+          }}
+          onDrag={drag}
+          isActive={isActive}
         />
-      ) : (
-        <ScrollView
-          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 }}
-          showsVerticalScrollIndicator={false}
-        >
-          {current && (
-            <>
-              <Text className="mb-1 px-3 text-xs font-semibold uppercase tracking-widest text-muted">
-                Now playing
-              </Text>
-              <Row track={current} active />
-            </>
-          )}
-          {upNext.length > 0 && (
-            <>
-              <Text className="mb-1 mt-6 px-3 text-xs font-semibold uppercase tracking-widest text-muted">
-                Up next
-              </Text>
-              {upNext.map((track, i) => (
-                <Row
-                  key={`${track.id}-${i}`}
-                  track={track}
-                  onPress={async () => {
-                    await TrackPlayer.skip(activeIndex + 1 + i);
-                    await TrackPlayer.play();
-                  }}
-                />
-              ))}
-            </>
-          )}
-        </ScrollView>
-      )}
-    </View>
+      </ScaleDecorator>
+    );
+  };
+
+  return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <View className="flex-1 bg-background">
+        <ScreenHeader title="Queue" />
+        {queue.length === 0 ? (
+          <EmptyState
+            icon="list-outline"
+            title="Queue is empty"
+            subtitle="Play something to build your queue"
+          />
+        ) : (
+          <DraggableFlatList
+            data={upNext}
+            keyExtractor={(track, i) => `${track.id}-${i}`}
+            renderItem={renderItem}
+            onDragEnd={async ({ from, to }) => {
+              if (from === to) {return;}
+              await TrackPlayer.move(activeIndex + 1 + from, activeIndex + 1 + to);
+              await refresh();
+            }}
+            contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 }}
+            ListHeaderComponent={
+              <>
+                {current && (
+                  <>
+                    <Text className="mb-1 px-3 text-xs font-semibold uppercase tracking-widest text-muted">
+                      Now playing
+                    </Text>
+                    <Row track={current} active />
+                  </>
+                )}
+                {upNext.length > 0 && (
+                  <Text className="mb-1 mt-6 px-3 text-xs font-semibold uppercase tracking-widest text-muted">
+                    Up next
+                  </Text>
+                )}
+              </>
+            }
+          />
+        )}
+      </View>
+    </GestureHandlerRootView>
   );
 }

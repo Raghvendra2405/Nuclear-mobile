@@ -1,0 +1,225 @@
+import type { Track } from '@nuclearplayer/model';
+import { create } from 'zustand';
+
+import { useAuth } from '../auth/store';
+import { thumbUrl } from '../playback/mapTrack';
+import type { ClientMessage, RoomMode, RoomState, ServerMessage, TrackMeta } from './protocol';
+
+// ws://<host>:8787 in dev (adb reverse or LAN IP), set via EXPO_PUBLIC_SYNC_SERVER_URL
+// for a deployed server (see nuclear-sync-server's README for EC2 setup).
+const SERVER_URL = process.env.EXPO_PUBLIC_SYNC_SERVER_URL ?? 'ws://localhost:8787';
+
+export const trackToMeta = (track: Track): TrackMeta => ({
+  id: `${track.source.provider}:${track.source.id}`,
+  title: track.title,
+  artist: track.artists?.[0]?.name ?? 'Unknown artist',
+  durationMs: track.durationMs,
+  artwork: thumbUrl(track),
+});
+
+type SyncStatus = 'disconnected' | 'connecting' | 'connected';
+
+type SyncState = {
+  status: SyncStatus;
+  room: RoomState | null;
+  selfId: string | null;
+  // Whether this device is the room's host (the account that created it) —
+  // computed server-side per-connection, since it survives this client's own
+  // reconnects (a fresh memberId each time) but not a different account.
+  isHost: boolean;
+  error: string | null;
+  // serverNow() = Date.now() + clockOffsetMs estimates the server's clock,
+  // computed from a ping/pong round trip (see pingLoop below).
+  clockOffsetMs: number;
+
+  createRoom: () => void;
+  joinRoom: (code: string) => void;
+  leaveRoom: () => void;
+  addToQueue: (track: Track) => void;
+  removeFromQueue: (index: number) => void;
+  reorderQueue: (from: number, to: number) => void;
+  play: () => void;
+  pause: () => void;
+  seek: (positionMs: number) => void;
+  skipTo: (index: number) => void;
+  setMode: (mode: RoomMode) => void;
+};
+
+let ws: WebSocket | null = null;
+let pingTimer: ReturnType<typeof setInterval> | null = null;
+let watchdogTimer: ReturnType<typeof setInterval> | null = null;
+let lastMessageAt = 0;
+// The room code to rejoin on an unexpected drop — set from the server's own
+// room-state response (room.code), not from whatever action the client
+// originally took. A reconnect always *joins* this code, even if this
+// client was the one that originally created the room: re-sending
+// create-room would spin up a brand new empty room and orphan everyone else
+// still in the old one.
+let reconnectCode: string | undefined;
+
+// A connection that stops receiving data (socket half-open, OS silently
+// suspended the app's network in the background, etc.) can sit in
+// readyState OPEN indefinitely without ever firing 'close' — the ping loop
+// alone doesn't catch this since it only checks "can I send", not "is
+// anything coming back". This watchdog checks that *something* (any
+// message, including our own ping's pong) has arrived recently; if not, it
+// force-closes the socket, which triggers the existing onclose→reconnect path.
+const STALE_CONNECTION_MS = 15000; // 3x the 5s ping interval
+
+function send(message: ClientMessage): void {
+  if (ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(message));
+  }
+}
+
+function startPingLoop(): void {
+  stopPingLoop();
+  lastMessageAt = Date.now();
+  pingTimer = setInterval(() => send({ type: 'ping', clientTime: Date.now() }), 5000);
+  watchdogTimer = setInterval(() => {
+    if (ws && Date.now() - lastMessageAt > STALE_CONNECTION_MS) {
+      ws.close(); // triggers onclose, which already handles reconnecting
+    }
+  }, 5000);
+}
+
+function stopPingLoop(): void {
+  if (pingTimer) {
+    clearInterval(pingTimer);
+    pingTimer = null;
+  }
+  if (watchdogTimer) {
+    clearInterval(watchdogTimer);
+    watchdogTimer = null;
+  }
+}
+
+// Polls briefly for the socket to finish connecting before sending — gives
+// up rather than retrying forever if it never opens (server unreachable,
+// auth rejected and closed, etc.).
+function withOpenSocket(action: () => void, attemptsLeft = 50): void {
+  if (ws?.readyState === WebSocket.OPEN) {
+    action();
+    return;
+  }
+  if (!ws || ws.readyState === WebSocket.CLOSED || attemptsLeft <= 0) {
+    useSyncRoom.setState((s) => ({ error: s.error ?? 'Could not reach the listening-party server.' }));
+    return;
+  }
+  setTimeout(() => withOpenSocket(action, attemptsLeft - 1), 100);
+}
+
+function ensureConnected(): void {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  const token = useAuth.getState().token;
+  if (!token) {
+    useSyncRoom.setState({ error: 'Log in before starting a listening party.' });
+    return;
+  }
+  useSyncRoom.setState({ status: 'connecting', error: null });
+  const socket = new WebSocket(`${SERVER_URL}?token=${encodeURIComponent(token)}`);
+  ws = socket;
+
+  socket.onopen = () => {
+    useSyncRoom.setState({ status: 'connected' });
+    startPingLoop();
+    send({ type: 'ping', clientTime: Date.now() });
+  };
+
+  socket.onmessage = (event) => {
+    lastMessageAt = Date.now();
+    let msg: ServerMessage;
+    try {
+      msg = JSON.parse(String(event.data));
+    } catch {
+      return;
+    }
+    switch (msg.type) {
+      case 'room-state':
+        reconnectCode = msg.room.code;
+        useSyncRoom.setState({
+          room: msg.room,
+          selfId: msg.selfId || useSyncRoom.getState().selfId,
+          isHost: msg.isHost,
+        });
+        break;
+      case 'pong': {
+        // Round-trip-aware offset: assume symmetric latency, so the server's
+        // clock at the moment of reply was clientTime + rtt/2 further along
+        // than when we sent it.
+        const rtt = Date.now() - msg.clientTime;
+        const offset = msg.serverTime + rtt / 2 - Date.now();
+        useSyncRoom.setState({ clockOffsetMs: offset });
+        break;
+      }
+      case 'error':
+        useSyncRoom.setState({ error: msg.message });
+        break;
+    }
+  };
+
+  socket.onclose = () => {
+    stopPingLoop();
+    useSyncRoom.setState({ status: 'disconnected' });
+    ws = null;
+    // Unintentional drop (screen lock, brief network blip, stale-connection
+    // watchdog) while still in a room — rejoin the same room automatically
+    // rather than silently falling out of sync.
+    if (reconnectCode !== undefined) {
+      setTimeout(() => {
+        if (reconnectCode === undefined) {return;}
+        const code = reconnectCode;
+        ensureConnected();
+        withOpenSocket(() => send({ type: 'join-room', code }));
+      }, 1500);
+    }
+  };
+
+  socket.onerror = () => {
+    useSyncRoom.setState({ error: 'Connection error' });
+  };
+}
+
+export const useSyncRoom = create<SyncState>()((set) => ({
+  status: 'disconnected',
+  room: null,
+  selfId: null,
+  isHost: false,
+  error: null,
+  clockOffsetMs: 0,
+
+  createRoom: () => {
+    reconnectCode = undefined; // set once the server confirms the new room's code
+    ensureConnected();
+    withOpenSocket(() => send({ type: 'create-room' }));
+  },
+
+  joinRoom: (code) => {
+    reconnectCode = code;
+    ensureConnected();
+    withOpenSocket(() => send({ type: 'join-room', code }));
+  },
+
+  leaveRoom: () => {
+    send({ type: 'leave-room' });
+    reconnectCode = undefined;
+    ws?.close();
+    set({ room: null, selfId: null, isHost: false });
+  },
+
+  addToQueue: (track) => send({ type: 'add-to-queue', track: trackToMeta(track) }),
+  removeFromQueue: (index) => send({ type: 'remove-from-queue', index }),
+  reorderQueue: (from, to) => send({ type: 'reorder-queue', from, to }),
+  play: () => send({ type: 'play' }),
+  pause: () => send({ type: 'pause' }),
+  seek: (positionMs) => send({ type: 'seek', positionMs }),
+  skipTo: (index) => send({ type: 'skip-to', index }),
+  setMode: (mode) => send({ type: 'set-mode', mode }),
+}));
+
+export const isSyncActive = (): boolean => useSyncRoom.getState().room !== null;
+
+// Server-clock-adjusted "now", for extrapolating position/play state locally.
+export const syncServerNow = (): number => Date.now() + useSyncRoom.getState().clockOffsetMs;

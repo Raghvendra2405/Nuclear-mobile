@@ -5,62 +5,82 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import { trackId } from '../playback/mapTrack';
 import { fileStorage } from './persist';
 
-export type Playlist = {
+export type LocalPlaylist = {
   id: string;
   name: string;
-  tracks: Track[];
+  tracks: Track[]; // metadata only — playback re-resolves the stream on demand.
   createdAt: string;
 };
 
 type PlaylistsState = {
-  playlists: Playlist[];
-  create: (name: string) => string;
+  playlists: LocalPlaylist[];
+  create: (name: string) => string; // returns the new playlist's id
+  rename: (id: string, name: string) => void;
   remove: (id: string) => void;
   addTrack: (id: string, track: Track) => void;
-  removeTrack: (id: string, key: string) => void;
+  removeTrack: (id: string, track: Track) => void;
+  // Full replacement of the track order — the reorder UI computes the new
+  // array and hands it back rather than this store knowing about indices.
+  reorderTracks: (id: string, tracks: Track[]) => void;
 };
 
-const stripStream = (track: Track): Track => {
-  const meta = { ...track };
-  delete meta.streamCandidates;
-  return meta;
-};
+const newId = (): string => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 export const usePlaylists = create<PlaylistsState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       playlists: [],
 
       create: (name) => {
-        const id = `pl_${Date.now()}`;
-        set((s) => ({
-          playlists: [
-            { id, name: name.trim() || 'Untitled', tracks: [], createdAt: new Date().toISOString() },
-            ...s.playlists,
-          ],
-        }));
-        return id;
+        const playlist: LocalPlaylist = {
+          id: newId(),
+          name: name.trim() || 'New Playlist',
+          tracks: [],
+          createdAt: new Date().toISOString(),
+        };
+        set((state) => ({ playlists: [playlist, ...state.playlists] }));
+        return playlist.id;
       },
 
+      rename: (id, name) =>
+        set((state) => ({
+          playlists: state.playlists.map((p) =>
+            p.id === id ? { ...p, name: name.trim() || p.name } : p,
+          ),
+        })),
+
       remove: (id) =>
-        set((s) => ({ playlists: s.playlists.filter((p) => p.id !== id) })),
+        set((state) => ({ playlists: state.playlists.filter((p) => p.id !== id) })),
 
       addTrack: (id, track) =>
-        set((s) => ({
-          playlists: s.playlists.map((p) => {
-            if (p.id !== id) return p;
-            if (p.tracks.some((t) => trackId(t) === trackId(track))) return p; // dedupe
-            return { ...p, tracks: [...p.tracks, stripStream(track)] };
+        set((state) => ({
+          playlists: state.playlists.map((p) => {
+            if (p.id !== id) {return p;}
+            if (p.tracks.some((t) => trackId(t) === trackId(track))) {return p;} // already in it
+            return { ...p, tracks: [...p.tracks, track] };
           }),
         })),
 
-      removeTrack: (id, key) =>
-        set((s) => ({
-          playlists: s.playlists.map((p) =>
-            p.id === id ? { ...p, tracks: p.tracks.filter((t) => trackId(t) !== key) } : p,
+      removeTrack: (id, track) =>
+        set((state) => ({
+          playlists: state.playlists.map((p) =>
+            p.id === id
+              ? { ...p, tracks: p.tracks.filter((t) => trackId(t) !== trackId(track)) }
+              : p,
           ),
+        })),
+
+      reorderTracks: (id, tracks) =>
+        set((state) => ({
+          playlists: state.playlists.map((p) => (p.id === id ? { ...p, tracks } : p)),
         })),
     }),
     { name: 'playlists', storage: createJSONStorage(() => fileStorage) },
   ),
 );
+
+export const getPlaylist = (id: string): LocalPlaylist | undefined =>
+  usePlaylists.getState().playlists.find((p) => p.id === id);
+
+export const isInPlaylist = (id: string, track: Track): boolean =>
+  getPlaylist(id)?.tracks.some((t) => trackId(t) === trackId(track)) ?? false;

@@ -209,11 +209,67 @@ async function onPlaybackError(): Promise<void> {
   }
 }
 
+// --- Fade transitions --------------------------------------------------------
+// react-native-track-player has one audio pipeline, not two — true overlapping
+// crossfade (both tracks' audio playing at once) isn't achievable here. This
+// instead fades the outgoing track's volume down near its end, then fades the
+// next track back up from 0 once it starts — smooths the boundary noticeably
+// without claiming to be true crossfade. Driven by a local fine-grained timer
+// rather than RNTP's own 1-second progress tick, so the ramp itself is smooth.
+const FADE_OUT_SEC = 3;
+const FADE_IN_SEC = 1.5;
+const FADE_STEP_MS = 100;
+
+let fadeTimer: ReturnType<typeof setInterval> | null = null;
+let fadingOutTrackId: string | undefined;
+
+function clearFade(): void {
+  if (fadeTimer) {
+    clearInterval(fadeTimer);
+    fadeTimer = null;
+  }
+}
+
+function rampVolume(from: number, to: number, durationMs: number): void {
+  clearFade();
+  const steps = Math.max(1, Math.round(durationMs / FADE_STEP_MS));
+  let step = 0;
+  fadeTimer = setInterval(() => {
+    step++;
+    const t = Math.min(1, step / steps);
+    TrackPlayer.setVolume(from + (to - from) * t).catch(() => {});
+    if (t >= 1) {clearFade();}
+  }, FADE_STEP_MS);
+}
+
+async function onProgress({
+  position,
+  duration,
+}: {
+  position: number;
+  duration: number;
+}): Promise<void> {
+  if (!duration) {return;}
+  const active = await TrackPlayer.getActiveTrack();
+  const id = active?.id != null ? String(active.id) : undefined;
+  if (!id) {return;}
+  const remaining = duration - position;
+  if (remaining > 0 && remaining <= FADE_OUT_SEC && fadingOutTrackId !== id) {
+    fadingOutTrackId = id;
+    rampVolume(1, 0, remaining * 1000);
+  }
+}
+
 // The playback service runs in a headless JS context and wires the OS media
 // controls (lock screen, notification, headset buttons) to the player. It is
 // registered via TrackPlayer.registerPlaybackService in the app entry.
 export async function PlaybackService(): Promise<void> {
   TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, onActiveTrackChanged);
+  TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, () => {
+    fadingOutTrackId = undefined;
+    rampVolume(0, 1, FADE_IN_SEC * 1000);
+  });
+  TrackPlayer.addEventListener(Event.PlaybackProgressUpdated, onProgress);
   TrackPlayer.addEventListener(Event.PlaybackQueueEnded, autoQueueNext);
   TrackPlayer.addEventListener(Event.PlaybackError, onPlaybackError);
   TrackPlayer.addEventListener(Event.RemotePlay, () => TrackPlayer.play());

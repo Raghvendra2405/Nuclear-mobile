@@ -77,9 +77,11 @@ export default function HomeScreen() {
       contentContainerStyle={{ paddingTop: insets.top + 12, paddingBottom: 32 }}
     >
       <View className="px-5">
-        <Text className="text-sm font-medium uppercase tracking-widest text-muted">
-          Nuclear
-        </Text>
+        <Image
+          source={require('../../assets/wordmark.png')}
+          style={{ width: 235, height: 28 }}
+          contentFit="contain"
+        />
         <Text className="mt-1 text-3xl font-bold text-foreground">
           {greeting()}
         </Text>
