@@ -42,14 +42,19 @@ jobs:
       # No Apple Developer account involved: signing is explicitly disabled.
       # AltServer re-signs the resulting .app with a free Apple ID at
       # install time, replacing whatever signature (or lack of one) is here.
-      - name: Build unsigned archive
+      #
+      # NOTE: deliberately `build`, not `archive` — Xcode's archive action
+      # enforces code signing much more strictly even with
+      # CODE_SIGNING_ALLOWED=NO, and silently produces an incomplete
+      # .xcarchive (no embedded .app) instead of failing loudly.
+      - name: Build unsigned app
         working-directory: ios
         run: |
-          xcodebuild archive \
+          xcodebuild build \
             -workspace "$WORKSPACE" \
             -scheme "$SCHEME" \
             -configuration Release \
-            -archivePath "$PWD/build/App.xcarchive" \
+            -derivedDataPath "$PWD/build" \
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             CODE_SIGNING_ALLOWED=NO \
@@ -61,7 +66,8 @@ jobs:
       - name: Package .ipa
         working-directory: ios
         run: |
-          APP_PATH=$(find build/App.xcarchive/Products/Applications -maxdepth 1 -name "*.app")
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app")
+          echo "App bundle: $APP_PATH"
           mkdir -p Payload
           cp -r "$APP_PATH" Payload/
           zip -rq app-unsigned.ipa Payload
