@@ -33,7 +33,21 @@ jobs:
         working-directory: ios
         run: |
           WORKSPACE=$(ls -d *.xcworkspace | head -n1)
-          SCHEME=$(xcodebuild -workspace "$WORKSPACE" -list | awk '/Schemes:/{flag=1; next} flag && NF {print $1; exit}')
+          ALL_SCHEMES=$(xcodebuild -workspace "$WORKSPACE" -list | awk '/Schemes:/{flag=1; next} flag && NF {print $1}')
+          echo "All schemes found:"
+          echo "$ALL_SCHEMES"
+
+          # The app scheme name matches the workspace/project name by Expo/RN
+          # convention. Don't just take the first -list entry — CocoaPods
+          # shares schemes for individual library targets too (e.g. "boost"),
+          # and those can sort ahead of the real app scheme.
+          EXPECTED_SCHEME="${WORKSPACE%.xcworkspace}"
+          if echo "$ALL_SCHEMES" | grep -qx "$EXPECTED_SCHEME"; then
+            SCHEME="$EXPECTED_SCHEME"
+          else
+            SCHEME=$(echo "$ALL_SCHEMES" | grep -viE '^(pods|boost|glog|fmt|double-conversion|folly|react|hermes|fbjni|yoga|reactnativedependencies)' | head -n1)
+          fi
+
           echo "Workspace: $WORKSPACE"
           echo "Scheme: $SCHEME"
           echo "WORKSPACE=$WORKSPACE" >> "$GITHUB_ENV"
