@@ -1,0 +1,73 @@
+name: iOS unsigned build (AltStore sideload)
+
+# Manual trigger only — macOS runner minutes are billed at a 10x multiplier
+# on GitHub's free tier, so this should not run on every push.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      # iOS has no committed native project (Continuous Native Generation) —
+      # regenerate it fresh here. This must stay iOS-only: android/ is
+      # hand-maintained (NewPipeExtractor native module) and would be wiped
+      # by a platform-less `expo prebuild`. See conversation.md.
+      - name: Prebuild iOS project
+        run: npx expo prebuild --platform ios
+
+      - name: Install CocoaPods dependencies
+        working-directory: ios
+        run: pod install
+
+      - name: Discover Xcode workspace and scheme
+        working-directory: ios
+        run: |
+          WORKSPACE=$(ls -d *.xcworkspace | head -n1)
+          SCHEME=$(xcodebuild -workspace "$WORKSPACE" -list | awk '/Schemes:/{flag=1; next} flag && NF {print $1; exit}')
+          echo "Workspace: $WORKSPACE"
+          echo "Scheme: $SCHEME"
+          echo "WORKSPACE=$WORKSPACE" >> "$GITHUB_ENV"
+          echo "SCHEME=$SCHEME" >> "$GITHUB_ENV"
+
+      # No Apple Developer account involved: signing is explicitly disabled.
+      # AltServer re-signs the resulting .app with a free Apple ID at
+      # install time, replacing whatever signature (or lack of one) is here.
+      - name: Build unsigned archive
+        working-directory: ios
+        run: |
+          xcodebuild archive \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -archivePath "$PWD/build/App.xcarchive" \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
+
+      - name: Package .ipa
+        working-directory: ios
+        run: |
+          APP_PATH=$(find build/App.xcarchive/Products/Applications -maxdepth 1 -name "*.app")
+          mkdir -p Payload
+          cp -r "$APP_PATH" Payload/
+          zip -rq app-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-unsigned-ipa
+          path: ios/app-unsigned.ipa
+          retention-days: 14
