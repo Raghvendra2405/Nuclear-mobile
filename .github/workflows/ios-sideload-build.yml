@@ -11,6 +11,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # macos-15's default Xcode (16.4) bundles Swift 6.1, but one of RN
+      # 0.88's SPM package dependencies declares swift-tools-version 6.2 —
+      # confirmed via CI ("package 'apple' is using Swift tools version
+      # 6.2.0 but the installed version is 6.1.0"). Runner images carry
+      # multiple Xcode versions side by side; just select a newer one.
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Show selected Xcode version
+        run: xcodebuild -version
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
