@@ -73,6 +73,16 @@ jobs:
       # enforces code signing much more strictly even with
       # CODE_SIGNING_ALLOWED=NO, and silently produces an incomplete
       # .xcarchive (no embedded .app) instead of failing loudly.
+      # SWIFT_VERSION=5 forces Swift 5 language mode for every target in this
+      # build, overriding whatever each target/package would otherwise pick.
+      # Needed because expo-modules-jsi@58.0.24 (latest stable in the Expo 58
+      # line — confirmed via npm, no newer patch exists) has a Swift 6
+      # strict-concurrency bug ("sending 'slot' risks causing data races",
+      # JavaScriptObject.swift:946) that only hard-fails under newer Swift
+      # compilers. The code itself needs no Swift 6 syntax, so forcing
+      # Swift 5 mode is safe and sidesteps the bug without patching the
+      # package or touching Podfile generation (which expo prebuild
+      # regenerates fresh every run anyway).
       - name: Build unsigned app
         working-directory: ios
         run: |
@@ -87,7 +97,8 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER=""
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            SWIFT_VERSION=5
 
       - name: Package .ipa
         working-directory: ios
