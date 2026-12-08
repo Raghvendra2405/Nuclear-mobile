@@ -7,11 +7,11 @@ on:
 
 jobs:
   build:
-    # Intel-based pool, not arm64 — the last two runs sat queued for 15
-    # minutes with zero runner assigned and were auto-cancelled, matching
-    # GitHub's own "macOS arm64 runners may experience longer queue times"
-    # capacity warning. Try the separate Intel hardware pool instead.
-    runs-on: macos-13
+    # Pinning macos-15 then macos-13 both led to multi-hour stuck queues
+    # with zero runner ever assigned. macos-latest lets GitHub route to
+    # whichever image currently has spare capacity instead of fighting a
+    # specific pinned pool.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
