@@ -7,7 +7,11 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Intel-based pool, not arm64 — the last two runs sat queued for 15
+    # minutes with zero runner assigned and were auto-cancelled, matching
+    # GitHub's own "macOS arm64 runners may experience longer queue times"
+    # capacity warning. Try the separate Intel hardware pool instead.
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v4
 
