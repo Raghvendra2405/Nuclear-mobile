@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useState } from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   Share,
   Text,
@@ -76,6 +77,7 @@ function JoinOrCreate() {
 
 function ActiveRoom() {
   const room = useSyncRoom((s) => s.room)!;
+  const status = useSyncRoom((s) => s.status);
   const isHost = useSyncRoom((s) => s.isHost);
   const leaveRoom = useSyncRoom((s) => s.leaveRoom);
   const removeFromQueue = useSyncRoom((s) => s.removeFromQueue);
@@ -97,6 +99,18 @@ function ActiveRoom() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <View className="flex-1">
+        {status !== 'connected' && (
+          // Queue/play/pause/seek actions are silently dropped while the
+          // socket isn't open (see src/sync/store.ts's send()) — without
+          // this, a reconnect (brief network blip, screen lock) gave no
+          // indication anything was wrong while it was happening.
+          <View className="mx-5 mt-2 flex-row items-center gap-2 rounded-2xl bg-surface px-4 py-2.5">
+            <ActivityIndicator size="small" color={colors.primary} />
+            <Text className="text-xs text-muted">
+              {status === 'connecting' ? 'Reconnecting…' : 'Disconnected — trying to reconnect…'}
+            </Text>
+          </View>
+        )}
         <Pressable
           onPress={shareCode}
           className="mx-5 mt-2 flex-row items-center justify-between rounded-2xl bg-surface px-4 py-3 active:opacity-80"
