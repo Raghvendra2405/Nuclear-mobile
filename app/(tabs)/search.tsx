@@ -76,27 +76,29 @@ export default function SearchScreen() {
     setVisibleTracks(PAGE_SIZE);
     setVisibleArtists(PAGE_SIZE);
     setVisibleAlbums(PAGE_SIZE);
-    const controller = new AbortController();
+    // searchBackend has no way to actually cancel an in-flight request (no
+    // provider call is wired to an AbortSignal) — an AbortController here
+    // would be a no-op. Guard against a stale response landing late instead:
+    // without this, a slow earlier query's results could overwrite a faster
+    // later query's, showing results for the wrong search text.
+    let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const r = await searchBackend(q, {
-          limit: RESULT_LIMIT,
-          signal: controller.signal,
-        });
+        const r = await searchBackend(q, { limit: RESULT_LIMIT });
+        if (cancelled) {return;}
         setResults(r);
         setStatus('done');
         // Warm the resolve cache for the top few tracks so tapping one plays
         // near-instantly instead of waiting on a cold resolve.
         if (r.tracks?.length) prefetch(r.tracks);
-      } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') return;
-        setStatus('error');
+      } catch {
+        if (!cancelled) {setStatus('error');}
       }
     }, 400);
 
     return () => {
+      cancelled = true;
       clearTimeout(timer);
-      controller.abort();
     };
   }, [query]);
 

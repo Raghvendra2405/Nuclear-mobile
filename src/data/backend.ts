@@ -25,6 +25,7 @@ import { extractFormat, searchVideos } from './ytExtractor';
 import { pickBestCandidate } from './rank';
 import {
   evictCachedSearch,
+  evictCachedStream,
   getCachedSearch,
   getCachedStream,
   setCachedSearch,
@@ -68,7 +69,7 @@ export function streamProxyUrl(url: string): string {
 
 export async function searchBackend(
   query: string,
-  opts?: { types?: SearchType[]; limit?: number; signal?: AbortSignal },
+  opts?: { types?: SearchType[]; limit?: number },
 ): Promise<SearchResults> {
   return searchMetadata(query, { types: opts?.types, limit: opts?.limit });
 }
@@ -168,12 +169,12 @@ export async function resolveStreamCandidate(track: Track): Promise<StreamCandid
     const query = [artist, track.title].filter(Boolean).join(' ').trim() || track.title;
     const durationSec = track.durationMs ? Math.round(track.durationMs / 1000) : undefined;
 
-    let best = getCachedSearch(query);
+    let best = getCachedSearch(query, durationSec);
     if (!best) {
       const results = await withNetworkRetry(() => searchVideos(query));
       best = pickBestCandidate(results, query, durationSec) ?? undefined;
       if (!best) throw new Error('No matching video found');
-      setCachedSearch(query, best);
+      setCachedSearch(query, best, durationSec);
     }
 
     let format = getCachedStream(best.id);
@@ -183,7 +184,7 @@ export async function resolveStreamCandidate(track: Track): Promise<StreamCandid
       } catch (err) {
         // The cached video id may itself be dead (removed/private) — drop the
         // match so the next attempt re-searches instead of retrying it forever.
-        evictCachedSearch(query);
+        evictCachedSearch(query, durationSec);
         throw err;
       }
       setCachedStream(best.id, format);
@@ -236,6 +237,18 @@ export async function withResolvedStream(track: Track): Promise<Track> {
   const hasStream = track.streamCandidates?.some((c) => !c.failed && c.stream?.url);
   if (hasStream) {return track;}
 
+  const candidate = await resolveStreamCandidate(track);
+  return { ...track, streamCandidates: [candidate] };
+}
+
+// Force a fresh stream resolution even if the track already carries a
+// resolved candidate — used when playback actually failed on a URL that
+// looked fine from the cache (CDN urls can be revoked earlier than the
+// assumed TTL). Evicts the specific stream-cache row first so the resolve
+// can't just hand back the same dead URL.
+export async function refreshStreamCandidate(track: Track): Promise<Track> {
+  const staleId = track.streamCandidates?.[0]?.source?.id;
+  if (staleId) {evictCachedStream(staleId);}
   const candidate = await resolveStreamCandidate(track);
   return { ...track, streamCandidates: [candidate] };
 }

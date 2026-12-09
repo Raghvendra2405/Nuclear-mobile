@@ -63,6 +63,13 @@ async function applyRoomState(room: RoomState): Promise<void> {
     if (loadedTrackId !== current.track.id) {
       await setupPlayer();
       const resolved = await withResolvedStream(metaToTrack(current.track));
+      // The user may have left the room, or the room moved on to a
+      // different track, while this resolve was in flight — loading and
+      // playing a now-stale selection would start audio the user never
+      // asked for (or already walked away from).
+      const latestRoom = useSyncRoom.getState().room;
+      const latestCurrent = latestRoom?.queue[latestRoom.currentIndex];
+      if (!latestRoom || latestCurrent?.track.id !== current.track.id) {return;}
       const rntp = toRNTPTrack(resolved);
       if (!rntp) {return;}
       await TrackPlayer.reset();
@@ -85,9 +92,17 @@ async function applyRoomState(room: RoomState): Promise<void> {
       await TrackPlayer.seekTo(Math.max(0, targetSec));
     }
 
-    const isActuallyPlaying = (await TrackPlayer.getPlaybackState()).state === State.Playing;
-    if (room.isPlaying && !isActuallyPlaying) {await TrackPlayer.play();}
-    else if (!room.isPlaying && isActuallyPlaying) {await TrackPlayer.pause();}
+    // "Playing" is the only state that counts as not-paused — Buffering,
+    // Ready, Loading, etc. all previously fell through the "already matches
+    // room.isPlaying" gap on the pause side: if the room wants paused while
+    // the player happens to be Buffering (not yet Playing), the old
+    // !isActuallyPlaying check treated that as "already paused" and skipped
+    // calling pause() — so once buffering finished the track would start
+    // audibly playing despite the room saying paused.
+    const state = (await TrackPlayer.getPlaybackState()).state;
+    const isPaused = state === State.Paused || state === State.Stopped || state === State.None;
+    if (room.isPlaying && state !== State.Playing) {await TrackPlayer.play();}
+    else if (!room.isPlaying && !isPaused) {await TrackPlayer.pause();}
   } catch {
     // best-effort — a resolve failure here shouldn't crash the room session
   } finally {
@@ -102,7 +117,14 @@ export function startSyncDriver(): void {
       void applyRoomState(state.room);
     }
     if (!state.room && prev.room) {
-      loadedTrackId = null; // left the room — hand control back to solo playback
+      // Left the room — hand control back to solo playback. Resetting
+      // loadedTrackId alone doesn't stop anything: there's no "next"
+      // applyRoomState call to act on it once the room is gone, so without
+      // an explicit stop here the room's last-loaded track just keeps
+      // playing, now completely unsynced.
+      loadedTrackId = null;
+      void TrackPlayer.pause().catch(() => {});
+      void TrackPlayer.reset().catch(() => {});
     }
   });
   driftTimer = setInterval(() => {

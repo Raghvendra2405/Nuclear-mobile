@@ -35,7 +35,9 @@ type SyncState = {
   createRoom: () => void;
   joinRoom: (code: string) => void;
   leaveRoom: () => void;
-  addToQueue: (track: Track) => void;
+  // Returns whether the request actually reached the server — false means
+  // it was silently dropped (socket not open, e.g. mid-reconnect).
+  addToQueue: (track: Track) => boolean;
   removeFromQueue: (index: number) => void;
   reorderQueue: (from: number, to: number) => void;
   play: () => void;
@@ -66,10 +68,16 @@ let reconnectCode: string | undefined;
 // force-closes the socket, which triggers the existing onclose→reconnect path.
 const STALE_CONNECTION_MS = 15000; // 3x the 5s ping interval
 
-function send(message: ClientMessage): void {
+// Returns whether the message was actually sent — callers whose UI reports
+// success/failure (e.g. "Added to queue") need to know a dropped send isn't
+// the same as a successful one; silently swallowing this previously meant
+// those actions could report success while the room never saw them.
+function send(message: ClientMessage): boolean {
   if (ws?.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(message));
+    return true;
   }
+  return false;
 }
 
 function startPingLoop(): void {
@@ -123,12 +131,14 @@ function ensureConnected(): void {
   ws = socket;
 
   socket.onopen = () => {
+    if (ws !== socket) {return;} // superseded before it even finished connecting
     useSyncRoom.setState({ status: 'connected' });
     startPingLoop();
     send({ type: 'ping', clientTime: Date.now() });
   };
 
   socket.onmessage = (event) => {
+    if (ws !== socket) {return;} // a stale/superseded socket's late message
     lastMessageAt = Date.now();
     let msg: ServerMessage;
     try {
@@ -161,6 +171,7 @@ function ensureConnected(): void {
   };
 
   socket.onclose = () => {
+    if (ws !== socket) {return;} // this socket was already superseded by a newer one
     stopPingLoop();
     useSyncRoom.setState({ status: 'disconnected' });
     ws = null;
@@ -178,6 +189,7 @@ function ensureConnected(): void {
   };
 
   socket.onerror = () => {
+    if (ws !== socket) {return;}
     useSyncRoom.setState({ error: 'Connection error' });
   };
 }

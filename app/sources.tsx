@@ -17,8 +17,8 @@ const SOURCES: Source[] = [
   {
     icon: 'musical-notes',
     title: 'Streaming',
-    note: 'Resolved by the backend',
-    value: 'YouTube (yt-dlp)',
+    note: 'Resolved on-device',
+    value: 'YouTube (NewPipeExtractor / youtubei.js)',
   },
 ];
 
@@ -28,8 +28,9 @@ export default function SourcesScreen() {
       <ScreenHeader title="Sources" />
       <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 }}>
         <Text className="mb-4 text-sm text-muted">
-          Content is provided by the Nuclear backend. Choosing between providers
-          per region is coming soon.
+          Browsing and streaming both happen on this device — nothing routes
+          through a Nuclear backend server. Choosing between providers per
+          region is coming soon.
         </Text>
         <View className="overflow-hidden rounded-2xl bg-surface">
           {SOURCES.map((s, i) => (

@@ -8,10 +8,13 @@ import { useEffect } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { startActivityReporting } from '../src/analytics/activity';
 import { AuthFlow } from '../src/auth/AuthFlow';
 import { useAuth } from '../src/auth/store';
+import { ToastHost } from '../src/components/ToastHost';
 import { setupPlayer } from '../src/playback/setup';
 import { startSyncDriver } from '../src/sync/driver';
+import { useSyncRoom } from '../src/sync/store';
 import { colors } from '../src/theme';
 
 export default function RootLayout() {
@@ -24,6 +27,24 @@ export default function RootLayout() {
     // joined — started unconditionally here so it's ready the moment one is.
     startSyncDriver();
     useAuth.getState().restore();
+
+    // Logging out clears the session but previously left the room socket and
+    // room state untouched — a subsequent login on the same device could
+    // inherit the previous account's active listening-party identity.
+    // Handled here rather than inside the auth store itself: sync/store.ts
+    // already imports useAuth, so importing useSyncRoom the other way
+    // around would be a circular import.
+    const unsubAuth = useAuth.subscribe((state, prev) => {
+      if (prev.status === 'authed' && state.status === 'guest') {
+        useSyncRoom.getState().leaveRoom();
+      }
+    });
+
+    const stopActivityReporting = startActivityReporting();
+    return () => {
+      unsubAuth();
+      stopActivityReporting();
+    };
   }, []);
 
   // Every feature in this app requires a verified account. Gated at the
@@ -78,6 +99,7 @@ export default function RootLayout() {
           options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
         />
       </Stack>
+      <ToastHost />
     </SafeAreaProvider>
   );
 }

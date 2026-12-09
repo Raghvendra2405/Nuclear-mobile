@@ -96,6 +96,13 @@ export async function searchMetadata(
       const merged: SearchResults = {};
       const wantTracks = effectiveTypes.includes('tracks');
       const entityTypes = effectiveTypes.filter((t) => t !== 'tracks');
+      // True once any provider call actually completes (even with zero
+      // matches) — distinguishes "every provider is down right now" from "the
+      // providers all genuinely found nothing." Without this, a total outage
+      // returns the same empty SearchResults as a real no-match query, and
+      // that false negative gets cached for 60s, showing "No results found"
+      // instead of an error during the outage.
+      let anySucceeded = false;
 
       // iTunes (metadata backbone), best-effort.
       try {
@@ -108,6 +115,7 @@ export async function searchMetadata(
         } else {
           Object.assign(merged, await search(query, effectiveTypes, limit));
         }
+        anySucceeded = true;
       } catch {
         // fall back to MusicBrainz below
       }
@@ -125,6 +133,7 @@ export async function searchMetadata(
           } else if ((merged.tracks?.length ?? 0) === 0) {
             merged.tracks = await searchMusicBrainzTracks(query, limit);
           }
+          anySucceeded = true;
         } catch {
           // best-effort
         }
@@ -132,6 +141,7 @@ export async function searchMetadata(
       if (effectiveTypes.includes('artists') && (merged.artists?.length ?? 0) === 0) {
         try {
           merged.artists = await searchMusicBrainzArtists(entityTerm, limit);
+          anySucceeded = true;
         } catch {
           // best-effort
         }
@@ -139,9 +149,14 @@ export async function searchMetadata(
       if (effectiveTypes.includes('albums') && (merged.albums?.length ?? 0) === 0) {
         try {
           merged.albums = await searchMusicBrainzAlbums(entityTerm, limit);
+          anySucceeded = true;
         } catch {
           // best-effort
         }
+      }
+
+      if (!anySucceeded) {
+        throw new Error('All search providers are unreachable right now.');
       }
 
       if (by && merged.tracks?.length) {
@@ -191,11 +206,25 @@ export const getRecommendationsMeta = (
     24 * 60 * 60 * 1000,
     async () => {
       let result: Track[] = [];
+      // Each earlier stage's failure is swallowed so the chain actually falls
+      // through as intended — previously a transient Last.fm network error
+      // on the first call threw straight out of this producer, skipping the
+      // fallbacks entirely instead of trying them. The final stage is left
+      // uncaught: if everything fails, this should throw rather than cache
+      // an empty result for 24h.
       if (track?.trim() && lastfmEnabled()) {
-        result = await getSimilarTracks(artist.trim(), track.trim(), lim);
+        try {
+          result = await getSimilarTracks(artist.trim(), track.trim(), lim);
+        } catch {
+          // fall through to the next source
+        }
       }
       if (result.length === 0 && lastfmEnabled()) {
-        result = await getArtistTopTracks(artist.trim(), lim);
+        try {
+          result = await getArtistTopTracks(artist.trim(), lim);
+        } catch {
+          // fall through
+        }
       }
       if (result.length === 0) {
         result = await getDiscovery(artist.trim(), lim);

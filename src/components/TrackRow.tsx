@@ -3,12 +3,13 @@ import { formatArtistNames, type Track } from '@nuclearplayer/model';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { FC, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, ToastAndroid, View } from 'react-native';
+import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 
 import { formatDuration } from '../format';
 import { thumbUrl, trackId } from '../playback/mapTrack';
 import { remember } from '../playback/queueRegistry';
 import { usePlayback } from '../playback/usePlayback';
+import { showToast } from '../stores/toast';
 import { colors } from '../theme';
 import { DownloadButton } from './DownloadButton';
 import { TrackActionsSheet } from './TrackActionsSheet';
@@ -29,8 +30,8 @@ export const TrackRow: FC<TrackRowProps> = ({ track, index, onPress, loading }) 
 
   const handleAddToQueue = () => {
     addToQueue(track)
-      .then(() => ToastAndroid.show(`Added "${track.title}" to queue`, ToastAndroid.SHORT))
-      .catch(() => ToastAndroid.show('Could not add to queue', ToastAndroid.SHORT));
+      .then(() => showToast(`Added "${track.title}" to queue`))
+      .catch(() => showToast('Could not add to queue'));
   };
 
   const handleAddToPlaylist = () => {

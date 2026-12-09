@@ -5,7 +5,35 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 
 import { resolveStreamCandidate, streamProxyUrl } from '../data/backend';
 import { trackId } from '../playback/mapTrack';
+import { useFavorites } from './favorites';
 import { DOWNLOADS_DIR, ensureDir, fileStorage } from './persist';
+import { usePlaylists } from './playlists';
+import { useRecentlyPlayed } from './recentlyPlayed';
+
+// Favorites/playlists/history all keep their own copy of a Track, including
+// localFile if it was added or played while downloaded — strip that
+// reference wherever it appears once the file itself is gone, so playback
+// falls back to streaming instead of trying to read a deleted path.
+function stripLocalFile(id: string): void {
+  useFavorites.setState((s) => ({
+    tracks: s.tracks.map((t) =>
+      trackId(t) === id && t.localFile ? { ...t, localFile: undefined } : t,
+    ),
+  }));
+  useRecentlyPlayed.setState((s) => ({
+    tracks: s.tracks.map((t) =>
+      trackId(t) === id && t.localFile ? { ...t, localFile: undefined } : t,
+    ),
+  }));
+  usePlaylists.setState((s) => ({
+    playlists: s.playlists.map((p) => ({
+      ...p,
+      tracks: p.tracks.map((t) =>
+        trackId(t) === id && t.localFile ? { ...t, localFile: undefined } : t,
+      ),
+    })),
+  }));
+}
 
 export type DownloadStatus = 'downloading' | 'done' | 'failed';
 
@@ -38,6 +66,7 @@ export const useDownloads = create<DownloadsState>()(
           items: { ...s.items, [id]: { track, status: 'downloading', progress: 0 } },
         }));
 
+        let dest: string | undefined;
         try {
           const candidate = await resolveStreamCandidate(track);
           const url = candidate.stream?.url;
@@ -45,8 +74,17 @@ export const useDownloads = create<DownloadsState>()(
 
           await ensureDir(DOWNLOADS_DIR);
           const ext = safeExt(candidate.stream?.container);
-          const dest = `${DOWNLOADS_DIR}${encodeURIComponent(id)}.${ext}`;
+          dest = `${DOWNLOADS_DIR}${encodeURIComponent(id)}.${ext}`;
           const result = await FileSystem.downloadAsync(streamProxyUrl(url), dest);
+
+          // downloadAsync() writes the response body to disk and resolves
+          // regardless of HTTP status — an error response (expired/blocked
+          // CDN URL, 403, etc.) gets written and "succeeds" exactly like a
+          // real file unless the status is checked explicitly.
+          if (result.status < 200 || result.status >= 300) {
+            await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
+            throw new Error(`Download failed with status ${result.status}`);
+          }
 
           const meta: Track = {
             ...track,
@@ -59,6 +97,13 @@ export const useDownloads = create<DownloadsState>()(
             items: { ...s.items, [id]: { track: meta, status: 'done', progress: 1 } },
           }));
         } catch {
+          // Clean up whatever partial/error-body file was left behind —
+          // otherwise a failed download (network drop mid-transfer, the bad
+          // status case above) leaks disk space forever even though the
+          // item is never retried.
+          if (dest) {
+            await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
+          }
           set((s) => ({
             items: {
               ...s.items,
@@ -78,6 +123,7 @@ export const useDownloads = create<DownloadsState>()(
           } catch {
             // ignore
           }
+          stripLocalFile(id);
         }
         set((s) => {
           const next = { ...s.items };

@@ -36,7 +36,15 @@ db.execSync(`
   );
 `);
 
-const normQuery = (query: string): string => query.trim().toLowerCase();
+// Duration is part of the key, not just the query text — two tracks can share
+// an identical "artist title" (a radio edit vs. an extended/live version) but
+// resolve to a genuinely different video. Bucketed to 5s to tolerate minor
+// metadata imprecision without fragmenting the cache for near-identical durations.
+const durationBucket = (durationSec?: number): string =>
+  durationSec == null ? '' : String(Math.round(durationSec / 5) * 5);
+
+const normQuery = (query: string, durationSec?: number): string =>
+  `${query.trim().toLowerCase()}::${durationBucket(durationSec)}`;
 
 type SearchRow = {
   video_id: string;
@@ -45,10 +53,10 @@ type SearchRow = {
   duration_sec: number | null;
 };
 
-export function getCachedSearch(query: string): FlatCandidate | undefined {
+export function getCachedSearch(query: string, durationSec?: number): FlatCandidate | undefined {
   const row = db.getFirstSync<SearchRow>(
     'SELECT video_id, title, channel, duration_sec FROM search_cache WHERE query = ?',
-    normQuery(query),
+    normQuery(query, durationSec),
   );
   if (!row) {return undefined;}
   return {
@@ -59,11 +67,11 @@ export function getCachedSearch(query: string): FlatCandidate | undefined {
   };
 }
 
-export function setCachedSearch(query: string, candidate: FlatCandidate): void {
+export function setCachedSearch(query: string, candidate: FlatCandidate, durationSec?: number): void {
   db.runSync(
     `INSERT OR REPLACE INTO search_cache (query, video_id, title, channel, duration_sec, cached_at)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    normQuery(query),
+    normQuery(query, durationSec),
     candidate.id,
     candidate.title,
     candidate.channel,
@@ -74,8 +82,8 @@ export function setCachedSearch(query: string, candidate: FlatCandidate): void {
 
 // Called when a cached video id turns out to be dead (extraction failed) so
 // the next attempt re-searches instead of retrying the same id forever.
-export function evictCachedSearch(query: string): void {
-  db.runSync('DELETE FROM search_cache WHERE query = ?', normQuery(query));
+export function evictCachedSearch(query: string, durationSec?: number): void {
+  db.runSync('DELETE FROM search_cache WHERE query = ?', normQuery(query, durationSec));
 }
 
 type StreamRow = {
@@ -100,6 +108,13 @@ export function getCachedStream(videoId: string): ExtractedFormat | undefined {
     bitrateKbps: row.bitrate_kbps,
     durationMs: row.duration_ms,
   };
+}
+
+// Called when a cached stream URL turns out to be dead despite still being
+// within its TTL (CDN urls can be revoked early) — drops it so the next
+// resolve does a fresh extraction instead of handing back the same dead URL.
+export function evictCachedStream(videoId: string): void {
+  db.runSync('DELETE FROM stream_cache WHERE video_id = ?', videoId);
 }
 
 export function setCachedStream(videoId: string, format: ExtractedFormat): void {

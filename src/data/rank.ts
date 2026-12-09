@@ -4,7 +4,11 @@
 // tuned and tested server-side.
 import type { FlatCandidate } from './ytExtractor';
 
-const norm = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// \p{L}/\p{N} (Unicode letter/number) rather than a-z0-9 — the ASCII-only
+// version stripped non-Latin scripts entirely, so e.g. a Japanese title
+// normalized to an empty string and could never score any title-match
+// points at all, regardless of how well it actually matched.
+const norm = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 const JUNK = [
   'live',

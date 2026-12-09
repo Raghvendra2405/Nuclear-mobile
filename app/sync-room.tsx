@@ -6,7 +6,6 @@ import {
   Share,
   Text,
   TextInput,
-  ToastAndroid,
   View,
 } from 'react-native';
 import DraggableFlatList, {
@@ -17,6 +16,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { EmptyState } from '../src/components/EmptyState';
 import { ScreenHeader } from '../src/components/ScreenHeader';
+import { showToast } from '../src/stores/toast';
 import { colors } from '../src/theme';
 import type { QueueItem } from '../src/sync/protocol';
 import { useSyncRoom } from '../src/sync/store';
@@ -182,7 +182,7 @@ function ActiveRoom() {
 
         <DraggableFlatList
           data={upNext}
-          keyExtractor={({ item }, i) => `${item.track.id}-${i}`}
+          keyExtractor={({ item }) => item.track.id}
           contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 }}
           ListHeaderComponent={
             upNext.length > 0 ? (
@@ -233,7 +233,7 @@ function ActiveRoom() {
         <Pressable
           onPress={() => {
             leaveRoom();
-            ToastAndroid.show('Left the listening party', ToastAndroid.SHORT);
+            showToast('Left the listening party');
           }}
           className="mx-5 mb-4 items-center rounded-2xl bg-surface py-3.5 active:opacity-80"
         >

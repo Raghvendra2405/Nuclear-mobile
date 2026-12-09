@@ -15,13 +15,32 @@ export default function AddToPlaylistScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
   const nowPlaying = useNowPlaying((s) => s.track);
   // A specific track (e.g. from a TrackRow's "add to playlist" action) takes
-  // priority; falls back to whatever's currently playing (the player screen's
-  // own "add to playlist" button doesn't pass an id).
-  const track = (id ? recall(id) : undefined) ?? nowPlaying;
+  // priority; only falls back to whatever's currently playing when no id was
+  // passed at all (the player screen's own "add to playlist" button doesn't
+  // pass one). An id that *was* passed but misses the in-memory registry
+  // (e.g. a restored/deep-linked route after the app restarted, or the
+  // registry's 200-entry cap evicted it) must NOT silently fall back —
+  // that would add whatever happens to be playing to the playlist instead
+  // of the track the user actually tapped.
+  const recalled = id ? recall(id) : undefined;
+  const track = id ? recalled : nowPlaying;
   const playlists = usePlaylists((s) => s.playlists);
   const addTrack = usePlaylists((s) => s.addTrack);
   const create = usePlaylists((s) => s.create);
   const [name, setName] = useState('');
+
+  if (id && !recalled) {
+    return (
+      <View className="flex-1 bg-background">
+        <ScreenHeader title="Add to playlist" />
+        <EmptyState
+          icon="alert-circle-outline"
+          title="Couldn't find that track"
+          subtitle="It may have scrolled out of recent history — try again from the song itself"
+        />
+      </View>
+    );
+  }
 
   if (!track) {
     return (

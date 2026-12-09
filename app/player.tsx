@@ -22,7 +22,9 @@ import {
 
 import { DownloadButton } from '../src/components/DownloadButton';
 import { trackId } from '../src/playback/mapTrack';
+import { refillRadio } from '../src/playback/service';
 import { usePlayback } from '../src/playback/usePlayback';
+import { useAutoplay } from '../src/stores/autoplay';
 import { useFavorites } from '../src/stores/favorites';
 import { useNowPlaying } from '../src/stores/nowPlaying';
 import { colors } from '../src/theme';
@@ -53,6 +55,8 @@ export default function PlayerScreen() {
     npLoading ||
     playbackState.state === State.Buffering ||
     playbackState.state === State.Loading;
+  const autoplayEnabled = useAutoplay((s) => s.enabled);
+  const toggleAutoplay = useAutoplay((s) => s.toggle);
   const favorites = useFavorites((s) => s.tracks);
   const toggleFavorite = useFavorites((s) => s.toggle);
   const isFavorite =
@@ -200,6 +204,24 @@ export default function PlayerScreen() {
               <Text className="text-[9px] font-bold text-foreground">1</Text>
             </View>
           )}
+        </Pressable>
+        <Pressable
+          hitSlop={12}
+          onPress={() => {
+            toggleAutoplay();
+            // refillRadio() reads the live store value itself, so this is
+            // safe to call unconditionally — it simply no-ops if the toggle
+            // just turned autoplay off. Checking the pre-toggle
+            // `autoplayEnabled` here instead would use a stale snapshot on a
+            // rapid double-tap, occasionally skipping the intended refill.
+            void refillRadio();
+          }}
+        >
+          <Ionicons
+            name={autoplayEnabled ? 'infinite' : 'infinite-outline'}
+            size={26}
+            color={autoplayEnabled ? colors.primary : colors.muted}
+          />
         </Pressable>
       </View>
     </View>

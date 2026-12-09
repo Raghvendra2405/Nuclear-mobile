@@ -102,19 +102,32 @@ export default function QueueScreen() {
   const current = queue[activeIndex];
   const upNext = queue.slice(activeIndex + 1);
 
-  const renderItem = ({ item, drag, isActive, getIndex }: RenderItemParams<RNTPTrack>) => {
-    const relativeIndex = getIndex() ?? 0;
-    const absoluteIndex = activeIndex + 1 + relativeIndex;
+  // Look up the track's *current* index at the moment of the tap rather than
+  // trusting a position captured at render time — a precomputed index goes
+  // stale the instant an earlier remove/skip shifts the native queue, so two
+  // rapid taps (remove track 3, then what looks like track 4) can otherwise
+  // act on the wrong, already-shifted track.
+  const currentIndexOf = async (id?: string): Promise<number> => {
+    if (id == null) {return -1;}
+    const q = await TrackPlayer.getQueue();
+    return q.findIndex((t) => t.id === id);
+  };
+
+  const renderItem = ({ item, drag, isActive }: RenderItemParams<RNTPTrack>) => {
     return (
       <ScaleDecorator>
         <Row
           track={item}
           onPress={async () => {
-            await TrackPlayer.skip(absoluteIndex);
+            const idx = await currentIndexOf(item.id != null ? String(item.id) : undefined);
+            if (idx === -1) {return;}
+            await TrackPlayer.skip(idx);
             await TrackPlayer.play();
           }}
           onRemove={async () => {
-            await TrackPlayer.remove(absoluteIndex);
+            const idx = await currentIndexOf(item.id != null ? String(item.id) : undefined);
+            if (idx === -1) {return;}
+            await TrackPlayer.remove(idx);
             await refresh();
           }}
           onDrag={drag}
@@ -137,7 +150,7 @@ export default function QueueScreen() {
         ) : (
           <DraggableFlatList
             data={upNext}
-            keyExtractor={(track, i) => `${track.id}-${i}`}
+            keyExtractor={(track) => String(track.id)}
             renderItem={renderItem}
             onDragEnd={async ({ from, to }) => {
               if (from === to) {return;}

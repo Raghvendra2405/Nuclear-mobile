@@ -53,6 +53,7 @@ type ItunesResult = {
   trackViewUrl?: string;
   trackTimeMillis?: number;
   trackNumber?: number;
+  discNumber?: number;
   artworkUrl60?: string;
   artworkUrl100?: string;
   primaryGenreName?: string;
@@ -196,7 +197,10 @@ export const getAlbum = async (id: string): Promise<AlbumDetails | null> => {
   if (!collection) {return null;}
   const tracks = rows
     .filter((r) => r.wrapperType === 'track')
-    .sort((a, b) => (a.trackNumber ?? 0) - (b.trackNumber ?? 0))
+    // Disc first, then track within it — sorting by track number alone
+    // interleaves a multi-disc album (disc 1 track 1, disc 2 track 1, disc 1
+    // track 2, ...) instead of playing disc 1 through before disc 2.
+    .sort((a, b) => (a.discNumber ?? 0) - (b.discNumber ?? 0) || (a.trackNumber ?? 0) - (b.trackNumber ?? 0))
     .map(toTrack);
   const artists: ArtistCredit[] = collection.artistName
     ? [{ name: collection.artistName, roles: ['main'], source: ref(collection.artistId ?? '', collection.artistViewUrl) }]

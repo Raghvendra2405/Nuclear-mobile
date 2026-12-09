@@ -1,7 +1,7 @@
 // Lyrics provider — lrclib.net (keyless, plain + synced lyrics).
 
 import type { Lyrics, LyricLine } from '../data/types';
-import { qs } from './http';
+import { fetchT, qs } from './http';
 
 const API = 'https://lrclib.net/api';
 const UA = 'NuclearMobile/0.1 (https://github.com/nukeop/nuclear)';
@@ -43,7 +43,7 @@ export const getLyrics = async (
   let result: LrclibResult | null = null;
   try {
     const q = qs({ track_name: title, artist_name: artist, duration: durationSec ? Math.round(durationSec) : undefined });
-    const res = await fetch(`${API}/get?${q}`, { headers });
+    const res = await fetchT(`${API}/get?${q}`, { headers });
     if (res.ok) result = (await res.json()) as LrclibResult;
   } catch {
     // fall through to search
@@ -52,7 +52,7 @@ export const getLyrics = async (
   if (!hasLyrics(result)) {
     try {
       const q = qs({ track_name: title, artist_name: artist });
-      const res = await fetch(`${API}/search?${q}`, { headers });
+      const res = await fetchT(`${API}/search?${q}`, { headers });
       if (res.ok) {
         const arr = (await res.json()) as LrclibResult[];
         result = arr.find(hasLyrics) ?? null;
@@ -63,9 +63,14 @@ export const getLyrics = async (
   }
 
   if (!hasLyrics(result)) return null;
+  // parseLrc returns [] (not undefined) for malformed/unparseable LRC text —
+  // an empty-but-truthy array here would make the lyrics screen render a
+  // blank synced-lyrics list instead of falling back to the plain text it
+  // already has.
+  const synced = result.syncedLyrics ? parseLrc(result.syncedLyrics) : [];
   return {
     plain: result.plainLyrics ?? undefined,
-    synced: result.syncedLyrics ? parseLrc(result.syncedLyrics) : undefined,
+    synced: synced.length > 0 ? synced : undefined,
     source: 'lrclib',
   };
 };

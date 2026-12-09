@@ -38,10 +38,10 @@ type DeezerPlaylist = {
   picture_medium?: string;
   picture_big?: string;
   picture_xl?: string;
-  tracks?: { data?: DeezerTrack[] };
+  tracks?: { data?: DeezerTrack[]; next?: string };
   error?: unknown;
 };
-type DeezerResponse<T> = { data?: T[]; error?: unknown };
+type DeezerResponse<T> = { data?: T[]; error?: unknown; next?: string };
 
 const ref = (id: number | string, url?: string): ProviderRef => ({
   provider: PROVIDER,
@@ -102,7 +102,10 @@ const playlistArtwork = (p: DeezerPlaylist): ArtworkSet | undefined =>
 
 export const getTopPlaylists = async (limit = 20): Promise<PlaylistSummary[]> => {
   const res = await fetchT(`${DEEZER_API}/chart/0/playlists?limit=${limit}`);
-  if (!res.ok) return [];
+  // Not a "no playlists" concept — any failure here is transient, so throw
+  // rather than returning [] (which metadata.ts's cached() would otherwise
+  // persist as a false "no top playlists" for the full TTL).
+  if (!res.ok) {throw new Error(`Deezer chart request failed: ${res.status}`);}
   const json = (await res.json()) as DeezerResponse<DeezerPlaylist>;
   return (json.data ?? []).map((p) => ({
     id: String(p.id),
@@ -115,13 +118,31 @@ export const getTopPlaylists = async (limit = 20): Promise<PlaylistSummary[]> =>
 
 export const getPlaylist = async (id: string): Promise<PlaylistDetail | null> => {
   const res = await fetchT(`${DEEZER_API}/playlist/${encodeURIComponent(id)}`);
-  if (!res.ok) return null;
+  // A 404 (bad id) is genuinely "not found"; anything else is transient and
+  // should throw so it isn't cached as a false negative.
+  if (res.status === 404) {return null;}
+  if (!res.ok) {throw new Error(`Deezer playlist request failed: ${res.status}`);}
   const json = (await res.json()) as DeezerPlaylist;
   if (json.error) return null;
+
+  // Deezer paginates a playlist's tracks — the initial response only embeds
+  // the first page (25-100 items); follow `next` for the rest instead of
+  // silently truncating any playlist longer than one page.
+  const allTracks = [...(json.tracks?.data ?? [])];
+  let next = json.tracks?.next;
+  const MAX_PAGES = 20;
+  for (let page = 0; next && page < MAX_PAGES; page++) {
+    const pageRes = await fetchT(next);
+    if (!pageRes.ok) {break;}
+    const pageJson = (await pageRes.json()) as DeezerResponse<DeezerTrack>;
+    allTracks.push(...(pageJson.data ?? []));
+    next = pageJson.next;
+  }
+
   return {
     name: json.title,
     artwork: playlistArtwork(json),
-    tracks: (json.tracks?.data ?? []).map(toTrack),
+    tracks: allTracks.map(toTrack),
     source: ref(json.id, json.link),
   };
 };

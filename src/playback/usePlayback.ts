@@ -1,6 +1,5 @@
 import type { Track } from '@nuclearplayer/model';
 import { useCallback, useEffect, useState } from 'react';
-import { ToastAndroid } from 'react-native';
 import TrackPlayer, {
   RepeatMode,
   State,
@@ -11,6 +10,7 @@ import { prefetchStream, withResolvedStream } from '../data/backend';
 import { useSyncRoom } from '../sync/store';
 import { useDownloads } from '../stores/downloads';
 import { useNowPlaying } from '../stores/nowPlaying';
+import { showToast } from '../stores/toast';
 import { streamUrl, toRNTPTrack, trackId } from './mapTrack';
 import { remember, setRadioMode } from './queueRegistry';
 import { setupPlayer } from './setup';
@@ -25,6 +25,29 @@ const asMetadata = (track: Track): Track => {
 
 // "Up Next" / endless-radio refilling is handled by the playback service
 // (refillRadio), which tops the queue up with recommendations as it runs low.
+
+// Bumped by every playQueue() call (the one choke point every play path goes
+// through). playList()'s background enqueue loop checks this before each add
+// so that starting a different playback session mid-resolve stops it from
+// polluting the new queue with leftover tracks from the one it just abandoned.
+let playEpoch = 0;
+
+// Bumped at the start of every playTrack()/playList() call — the "most
+// recent play intent." A slow withResolvedStream() for an earlier tap must
+// not override whatever a later tap already started playing: without this,
+// tapping track A (slow network resolve) then quickly tapping track B (fast
+// resolve) would play B first, then get silently replaced by A once its
+// resolution finally lands.
+let playSeq = 0;
+
+// Swap in the offline download when one exists, so playback (and playlist
+// background-resolution) works without network for anything already
+// downloaded — used by every play path, not just the one that happens to
+// already carry a resolved stream.
+function asPlayable(track: Track): Track {
+  const d = useDownloads.getState().items[trackId(track)];
+  return d?.status === 'done' && d.track.localFile?.fileUri ? d.track : track;
+}
 
 // Playback control hook. Wraps react-native-track-player with helpers that
 // speak in shared @nuclearplayer/model Tracks, so screens never touch the
@@ -43,7 +66,7 @@ const REPEAT_CYCLE: RepeatMode[] = [
 // few seconds later by the next drift correction.
 function blockedByParty(): boolean {
   if (useSyncRoom.getState().room) {
-    ToastAndroid.show('Leave the Listening Party to play something else', ToastAndroid.SHORT);
+    showToast('Leave the Listening Party to play something else');
     return true;
   }
   return false;
@@ -79,6 +102,7 @@ export function usePlayback() {
   const playQueue = useCallback(async (tracks: Track[], startIndex = 0) => {
     if (blockedByParty()) {return;}
     await setupPlayer();
+    playEpoch++;
 
     const target = tracks[startIndex];
     const rntpTracks = tracks
@@ -111,47 +135,64 @@ export function usePlayback() {
   const playTrack = useCallback(
     async (track: Track, context?: Track[]) => {
       if (blockedByParty()) {return;}
-      // Swap in the offline download when one exists — plays without network.
-      const dl = useDownloads.getState().items;
-      const asPlayable = (t: Track): Track => {
-        const d = dl[trackId(t)];
-        return d?.status === 'done' && d.track.localFile?.fileUri ? d.track : t;
-      };
+      playSeq++;
+      const mySeq = playSeq;
 
-      const tapped = asPlayable(track);
-      // Already playable (downloaded, or already carries a stream) → play the
-      // whole context as a queue so it auto-advances (fixes downloads/albums
-      // only playing one track). Tapping a single track — as opposed to the
-      // explicit "Play" button on an album/playlist (see playList) — always
-      // means "keep the music going": radio mode stays on even for a
-      // multi-item context, so the service tops the queue up with
-      // recommendations well before a short list (e.g. a few recently-played
-      // tracks) runs dry, instead of leaving the queue looking empty until
-      // every item in that list has played.
-      if (streamUrl(tapped)) {
-        const list = (context ?? [track]).map(asPlayable);
-        const index = Math.max(
-          0,
-          list.findIndex((t) => trackId(t) === trackId(track)),
-        );
-        setRadioMode(true);
-        return playQueue(list, index);
-      }
-
-      // Search results have no stream yet — resolve on demand. Show the track in
-      // the mini player immediately (loading) so the wait doesn't feel frozen,
-      // then play it (often a cache hit if it was prefetched). Endless radio: the
-      // service tops up the queue with recommendations as it runs low.
+      // Tapping a single track — as opposed to the explicit "Play" button on
+      // an album/playlist (see playList) — always means "keep the music
+      // going": radio mode stays on even for a multi-item context, so the
+      // service tops the queue up with recommendations well before a short
+      // list (e.g. a few recently-played tracks) runs dry.
       setRadioMode(true);
+
+      const list = (context ?? [track]).map(asPlayable);
+      const index = Math.max(0, list.findIndex((t) => trackId(t) === trackId(track)));
+      const tapped = list[index];
+
       const np = useNowPlaying.getState();
-      np.set(asMetadata(track));
+      // If resolution fails below, revert to this rather than leaving
+      // favorites/downloads/lyrics (all driven off nowPlaying) pointing at a
+      // track that never actually started — while the previous track, if
+      // any, keeps playing underneath.
+      const previousTrack = np.track;
+      np.set(asMetadata(tapped));
       np.setLoading(true);
       try {
-        const resolved = await withResolvedStream(track);
-        await playQueue([resolved], 0);
+        const resolvedStart = streamUrl(tapped) ? tapped : await withResolvedStream(tapped);
+        // A newer tap has since started — don't let this slower one override
+        // whatever that one already put on screen/in the player.
+        if (playSeq !== mySeq) {return;}
+        await playQueue([resolvedStart], 0);
+      } catch (err) {
+        if (playSeq === mySeq) {np.set(previousTrack);}
+        throw err;
       } finally {
-        np.setLoading(false);
+        if (playSeq === mySeq) {np.setLoading(false);}
       }
+
+      // Resolve + append the rest of the context (continuing forward from
+      // the tapped track, wrapping to the beginning) in the background, same
+      // pattern as playList — so tapping into an album/artist/favorites/
+      // history list queues the whole thing, not just the one tapped track,
+      // and downloaded-but-not-yet-resolved siblings aren't silently dropped.
+      const epoch = playEpoch;
+      const rest = [...list.slice(index + 1), ...list.slice(0, index)];
+      void (async () => {
+        for (const t of rest) {
+          if (playEpoch !== epoch) {return;}
+          try {
+            const r = streamUrl(t) ? t : await withResolvedStream(t);
+            if (playEpoch !== epoch) {return;}
+            const rntp = toRNTPTrack(r);
+            if (rntp) {
+              remember([asMetadata(t)]);
+              await TrackPlayer.add(rntp);
+            }
+          } catch {
+            // skip a track that won't resolve
+          }
+        }
+      })();
     },
     [playQueue],
   );
@@ -169,24 +210,38 @@ export function usePlayback() {
     async (tracks: Track[], startIndex = 0) => {
       if (blockedByParty()) {return;}
       if (tracks.length === 0) {return;}
+      playSeq++;
+      const mySeq = playSeq;
       // Explicit list — don't dilute it with recommendations (recs resume once
       // it ends, via the queue-ended handler).
       setRadioMode(false);
-      const start = tracks[startIndex] ?? tracks[0];
+      const start = asPlayable(tracks[startIndex] ?? tracks[0]);
       const np = useNowPlaying.getState();
+      const previousTrack = np.track;
       np.set(asMetadata(start));
       np.setLoading(true);
       try {
-        const resolved = await withResolvedStream(start);
+        const resolved = streamUrl(start) ? start : await withResolvedStream(start);
+        if (playSeq !== mySeq) {return;}
         await playQueue([resolved], 0);
+      } catch (err) {
+        if (playSeq === mySeq) {np.set(previousTrack);}
+        throw err;
       } finally {
-        np.setLoading(false);
+        if (playSeq === mySeq) {np.setLoading(false);}
       }
       // Enqueue the tracks after the start one, in order, resolving as we go.
+      // Captured after playQueue (which just bumped it) — if a different
+      // playback session starts before this loop finishes, playEpoch moves
+      // on and this loop stops instead of adding stale tracks to the new queue.
+      const epoch = playEpoch;
       void (async () => {
-        for (const t of tracks.slice(startIndex + 1)) {
+        for (const raw of tracks.slice(startIndex + 1)) {
+          if (playEpoch !== epoch) {return;}
+          const t = asPlayable(raw);
           try {
-            const r = await withResolvedStream(t);
+            const r = streamUrl(t) ? t : await withResolvedStream(t);
+            if (playEpoch !== epoch) {return;}
             const rntp = toRNTPTrack(r);
             if (rntp) {
               remember([asMetadata(t)]);
@@ -207,12 +262,12 @@ export function usePlayback() {
   // player directly — the driver resolves/plays it on every member's phone.
   const addToQueue = useCallback(async (track: Track) => {
     if (useSyncRoom.getState().room) {
-      useSyncRoom.getState().addToQueue(track);
+      const sent = useSyncRoom.getState().addToQueue(track);
+      if (!sent) {throw new Error('Not connected to the listening party — try again in a moment.');}
       return;
     }
     await setupPlayer();
-    const dl = useDownloads.getState().items[trackId(track)];
-    const playable = dl?.status === 'done' && dl.track.localFile?.fileUri ? dl.track : track;
+    const playable = asPlayable(track);
     const resolved = streamUrl(playable) ? playable : await withResolvedStream(playable);
     const rntp = toRNTPTrack(resolved);
     if (!rntp) {throw new Error('Could not resolve a stream for this track');}

@@ -31,35 +31,54 @@ async function clearSession(): Promise<void> {
   await SecureStore.deleteItemAsync(USER_KEY);
 }
 
+function safeParseUser(json: string): AuthUser | null {
+  try {
+    return JSON.parse(json) as AuthUser;
+  } catch {
+    return null;
+  }
+}
+
 export const useAuth = create<AuthState>()((set) => ({
   status: 'checking',
   user: null,
   token: null,
 
   restore: async () => {
-    const token = await SecureStore.getItemAsync(TOKEN_KEY);
-    if (!token) {
-      set({ status: 'guest' });
-      return;
-    }
-    const cachedUser = await SecureStore.getItemAsync(USER_KEY);
     try {
-      const user = await fetchMe(token);
-      await SecureStore.setItemAsync(USER_KEY, JSON.stringify(user));
-      set({ status: 'authed', token, user });
-    } catch (err) {
-      if (err instanceof NetworkError) {
-        // Server unreachable, not a rejected session — stay logged in with
-        // the last-known profile rather than bouncing the user to login.
-        set({
-          status: 'authed',
-          token,
-          user: cachedUser ? (JSON.parse(cachedUser) as AuthUser) : null,
-        });
+      const token = await SecureStore.getItemAsync(TOKEN_KEY);
+      if (!token) {
+        set({ status: 'guest' });
         return;
       }
-      // An actual 401/expired-session response — this one really is logged out.
-      await clearSession();
+      const cachedUser = await SecureStore.getItemAsync(USER_KEY).catch(() => null);
+      try {
+        const user = await fetchMe(token);
+        await SecureStore.setItemAsync(USER_KEY, JSON.stringify(user));
+        set({ status: 'authed', token, user });
+      } catch (err) {
+        if (err instanceof NetworkError) {
+          // Server unreachable, not a rejected session — stay logged in with
+          // the last-known profile rather than bouncing the user to login,
+          // but only if we actually have one: 'authed' with a null user
+          // breaks every other path's "authed implies a real user" invariant.
+          const user = cachedUser ? safeParseUser(cachedUser) : null;
+          if (!user) {
+            set({ status: 'guest', token: null, user: null });
+            return;
+          }
+          set({ status: 'authed', token, user });
+          return;
+        }
+        // An actual 401/expired-session response — this one really is logged out.
+        await clearSession().catch(() => {});
+        set({ status: 'guest', token: null, user: null });
+      }
+    } catch {
+      // SecureStore itself failed (e.g. Keychain briefly inaccessible right
+      // after a device restart) — fail safe to guest instead of leaving
+      // status stuck at 'checking' forever (the root layout blocks the
+      // entire app on an unresolved 'checking' status).
       set({ status: 'guest', token: null, user: null });
     }
   },

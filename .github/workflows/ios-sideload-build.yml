@@ -12,6 +12,15 @@ jobs:
     # whichever image currently has spare capacity instead of fighting a
     # specific pinned pool.
     runs-on: macos-latest
+    env:
+      # Expo inlines EXPO_PUBLIC_* vars at bundle time, not runtime — without
+      # this, the built app falls back to ws://localhost:8787 (see
+      # src/auth/api.ts), which on a real device means "this phone," not the
+      # sync server. Every login/auth call would fail, and since auth gates
+      # every screen (app/_layout.tsx), the app would be completely unusable.
+      # Not a secret — this same IP is already committed in
+      # android/app/src/main/res/xml/network_security_config.xml.
+      EXPO_PUBLIC_SYNC_SERVER_URL: ws://16.16.72.122:8787
     steps:
       - uses: actions/checkout@v4
 
@@ -27,9 +36,12 @@ jobs:
       - name: Show selected Xcode version
         run: xcodebuild -version
 
+      # Expo SDK 58 requires Node ^22.13.0 || ^24.3.0 || ^26.0.0 || >=27.0.0
+      # (see node_modules/expo/package.json engines) — Node 20 doesn't satisfy
+      # that range at all.
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Install JS dependencies
         run: npm ci

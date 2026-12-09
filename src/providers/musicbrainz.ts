@@ -73,22 +73,30 @@ const MBID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const isMbid = (id: string): boolean => MBID_RE.test(id);
 
 // MusicBrainz rate-limits (~1 req/sec → 503); retry once after a short wait.
+// Only a clean 404 means "genuinely not found" — a network failure or other
+// server error throws instead of returning null, so callers wrapped in
+// cached()/cachedPersistent() don't cache a transient hiccup as a permanent
+// negative result for the full TTL.
 const mbFetch = async <T>(path: string, retries = 2): Promise<T | null> => {
+  let res: Response;
   try {
-    const res = await fetchT(`${API}/${path}`, { headers: { 'User-Agent': UA } }, 7000);
-    if (res.status === 503 && retries > 0) {
-      await new Promise((r) => setTimeout(r, 1300));
-      return mbFetch<T>(path, retries - 1);
-    }
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
+    res = await fetchT(`${API}/${path}`, { headers: { 'User-Agent': UA } }, 7000);
+  } catch (err) {
     if (retries > 0) {
       await new Promise((r) => setTimeout(r, 800));
       return mbFetch<T>(path, retries - 1);
     }
-    return null;
+    throw err;
   }
+  if (res.status === 503 && retries > 0) {
+    await new Promise((r) => setTimeout(r, 1300));
+    return mbFetch<T>(path, retries - 1);
+  }
+  if (res.status === 404) {return null;}
+  if (!res.ok) {
+    throw new Error(`MusicBrainz request failed: ${res.status}`);
+  }
+  return (await res.json()) as T;
 };
 
 export const searchMusicBrainzTracks = async (query: string, limit: number): Promise<Track[]> => {

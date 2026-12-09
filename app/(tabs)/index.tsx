@@ -53,23 +53,54 @@ export default function HomeScreen() {
     };
   }, []);
 
-  // "You might like" — seeded from the most recently played track.
-  const seed = recent[0];
-  const seedKey = seed ? `${seed.source.provider}:${seed.source.id}` : null;
+  // "You might like" — blended from several recent plays, not just the
+  // latest, so switching songs doesn't wipe out the whole list. Deduped by
+  // artist (back-to-back plays from the same artist would otherwise spend
+  // multiple requests recommending around it) and interleaved so one seed's
+  // results don't dominate the front of the list.
+  const RECOMMENDATION_SEED_COUNT = 5;
+  const seeds = recent.slice(0, RECOMMENDATION_SEED_COUNT);
+  const seedsKey = seeds.map(trackKey).join(',');
   useEffect(() => {
-    if (!seed) {
+    if (seeds.length === 0) {
       setRecommended([]);
       return;
     }
     let cancelled = false;
-    getRecommendations(seed.artists[0]?.name ?? '', seed.title)
-      .then((t) => !cancelled && setRecommended(t))
-      .catch(() => {});
+
+    const seenArtists = new Set<string>();
+    const uniqueSeeds = seeds.filter((t) => {
+      const artist = (t.artists[0]?.name ?? '').toLowerCase();
+      if (!artist || seenArtists.has(artist)) {return false;}
+      seenArtists.add(artist);
+      return true;
+    });
+
+    Promise.all(
+      uniqueSeeds.map((t) => getRecommendations(t.artists[0]?.name ?? '', t.title).catch(() => [])),
+    ).then((results) => {
+      if (cancelled) {return;}
+      const seen = new Set<string>();
+      const merged: Track[] = [];
+      const maxLen = Math.max(0, ...results.map((r) => r.length));
+      for (let i = 0; i < maxLen; i++) {
+        for (const result of results) {
+          const t = result[i];
+          if (!t) {continue;}
+          const key = trackKey(t);
+          if (seen.has(key)) {continue;}
+          seen.add(key);
+          merged.push(t);
+        }
+      }
+      setRecommended(merged.slice(0, 30));
+    });
+
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seedKey]);
+  }, [seedsKey]);
 
   return (
     <ScrollView

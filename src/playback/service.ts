@@ -1,9 +1,12 @@
 import type { Track } from '@nuclearplayer/model';
-import TrackPlayer, { Event, type Track as RNTPTrack } from 'react-native-track-player';
+import TrackPlayer, { Event, State, type Track as RNTPTrack } from 'react-native-track-player';
 
-import { getRecommendations, withResolvedStream } from '../data/backend';
+import { recordPlaybackProgress, resetPlaybackSample } from '../analytics/activity';
+import { getRecommendations, refreshStreamCandidate, withResolvedStream } from '../data/backend';
+import { useAutoplay } from '../stores/autoplay';
 import { useNowPlaying } from '../stores/nowPlaying';
 import { useRecentlyPlayed } from '../stores/recentlyPlayed';
+import { useSyncRoom } from '../sync/store';
 import { toRNTPTrack } from './mapTrack';
 import { isRadioMode, recall, remember, setRadioMode, wasQueued } from './queueRegistry';
 
@@ -55,9 +58,18 @@ async function fillQueueTo(
     const candidates = recs.filter((rec) => !wasQueued(rec));
 
     for (let i = 0; i < candidates.length; i += RESOLVE_CONCURRENCY) {
+      // Autoplay can be turned off mid-refill (this loop awaits a batch of
+      // resolves per iteration) — without this check, a disable only took
+      // effect once the whole multi-attempt fill finished, still appending
+      // tracks in the meantime.
+      if (!useAutoplay.getState().enabled) {return false;}
       const { queue, upcoming } = await upcomingCount();
       if (upcoming >= target) {return true;}
-      if (queue.length >= MAX_QUEUE) {return false;}
+      // MAX_QUEUE bounds how far *ahead* the queue grows, not the raw queue
+      // length — TrackPlayer doesn't drop already-played entries on its own,
+      // so queue.length keeps counting history forever and would stop
+      // refilling long before there were actually 40 upcoming tracks.
+      if (upcoming >= MAX_QUEUE) {return false;}
 
       const chunk = candidates.slice(i, i + RESOLVE_CONCURRENCY).filter((rec) => {
         const id = rec.source ? `${rec.source.provider}:${rec.source.id}` : '';
@@ -93,15 +105,21 @@ async function fillQueueTo(
 
 // Proactively top up the radio queue with recommendations (seeded from the
 // current track) before it runs out, so playback never stalls at the end.
-async function refillRadio(): Promise<void> {
-  if (refilling || !isRadioMode()) {return;}
+export async function refillRadio(): Promise<void> {
+  // A listening party's queue is driven entirely by room state (src/sync/
+  // driver.ts) — injecting local recommendation filler here would add
+  // tracks the room (and other members) never agreed to, independent of
+  // room state.
+  if (useSyncRoom.getState().room) {return;}
+  if (refilling || !isRadioMode() || !useAutoplay.getState().enabled) {return;}
   refilling = true;
   try {
     const queue = await TrackPlayer.getQueue();
     const activeIndex = await TrackPlayer.getActiveTrackIndex();
     if (activeIndex == null) {return;}
-    if (queue.length - 1 - activeIndex >= MIN_UPCOMING) {return;}
-    if (queue.length >= MAX_QUEUE) {return;}
+    const upcoming = queue.length - 1 - activeIndex;
+    if (upcoming >= MIN_UPCOMING) {return;}
+    if (upcoming >= MAX_QUEUE) {return;}
 
     const active = queue[activeIndex];
     if (!active?.artist || !active?.title) {return;}
@@ -152,7 +170,17 @@ async function onActiveTrackChanged(
 // minimum as refillRadio, not just one track, so playback doesn't immediately
 // run dry again after a single add.
 async function autoQueueNext(): Promise<void> {
+  // Shares `refilling` with refillRadio() — both call fillQueueTo against the
+  // same TrackPlayer queue, and without a shared mutex they can run
+  // concurrently (the queue running low right as the last track ends fires
+  // both PlaybackActiveTrackChanged and PlaybackQueueEnded close together),
+  // double-adding tracks or overshooting MAX_QUEUE since neither loop sees
+  // the other's in-flight adds.
+  if (useSyncRoom.getState().room) {return;} // room state decides what plays next, not local radio
+  if (refilling) {return;}
+  refilling = true;
   try {
+    if (!useAutoplay.getState().enabled) {return;}
     // The queue ran out — from here on keep it topped up as endless radio.
     setRadioMode(true);
     const active = await TrackPlayer.getActiveTrack();
@@ -168,14 +196,22 @@ async function autoQueueNext(): Promise<void> {
     }
   } catch {
     // best-effort; leave playback stopped if it fails
+  } finally {
+    refilling = false;
   }
 }
 
 // A track's stream URL can fail to load (dead/expired link, upstream 403,
 // network blip) — without this, the player just sits frozen at 0:00 forever
-// with no feedback. Retry the same track a couple of times first (handles a
-// transient blip); only drop it and move on once retries are exhausted.
+// with no feedback. Retry a couple of times first (handles a transient blip
+// or a slow connection that just needs more time), re-resolving a fresh URL
+// on each attempt rather than reloading the exact one that just failed — a
+// dead/expired CDN url (the common real-world cause once a track's been
+// cached a while, not just a network blip) would otherwise fail identically
+// every time no matter how many attempts are left. Only drop the track and
+// move on once retries are exhausted.
 const MAX_RETRIES_PER_TRACK = 2;
+const RETRY_BACKOFF_MS = 800;
 const retryCounts = new Map<string, number>();
 
 async function onPlaybackError(): Promise<void> {
@@ -189,6 +225,30 @@ async function onPlaybackError(): Promise<void> {
       const attempts = retryCounts.get(id) ?? 0;
       if (attempts < MAX_RETRIES_PER_TRACK) {
         retryCounts.set(id, attempts + 1);
+        // Back off a little before retrying (longer each attempt) — smooths
+        // over a slow/flaky connection instead of hammering it immediately.
+        await new Promise((r) => setTimeout(r, RETRY_BACKOFF_MS * (attempts + 1)));
+
+        const model = recall(id) ?? (active ? modelFromRntp(active) : undefined);
+        if (model) {
+          try {
+            const refreshed = await refreshStreamCandidate(model);
+            const rntp = toRNTPTrack(refreshed);
+            if (rntp) {
+              await TrackPlayer.remove(activeIndex);
+              await TrackPlayer.add(rntp, activeIndex);
+              const meta = { ...refreshed };
+              delete meta.streamCandidates;
+              remember([meta]);
+              await TrackPlayer.skip(activeIndex);
+              await TrackPlayer.play();
+              return;
+            }
+          } catch {
+            // re-resolution itself failed (e.g. no network at all right
+            // now) — fall through to a plain retry of the existing entry.
+          }
+        }
         await TrackPlayer.retry();
         return;
       }
@@ -265,22 +325,44 @@ async function onProgress({
 // registered via TrackPlayer.registerPlaybackService in the app entry.
 export async function PlaybackService(): Promise<void> {
   TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, onActiveTrackChanged);
+  TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, resetPlaybackSample);
+  TrackPlayer.addEventListener(Event.PlaybackState, ({ state }) => {
+    if (state !== State.Playing) {resetPlaybackSample();}
+  });
   TrackPlayer.addEventListener(Event.PlaybackActiveTrackChanged, () => {
     fadingOutTrackId = undefined;
     rampVolume(0, 1, FADE_IN_SEC * 1000);
   });
   TrackPlayer.addEventListener(Event.PlaybackProgressUpdated, onProgress);
+  TrackPlayer.addEventListener(Event.PlaybackProgressUpdated, recordPlaybackProgress);
   TrackPlayer.addEventListener(Event.PlaybackQueueEnded, autoQueueNext);
   TrackPlayer.addEventListener(Event.PlaybackError, onPlaybackError);
-  TrackPlayer.addEventListener(Event.RemotePlay, () => TrackPlayer.play());
-  TrackPlayer.addEventListener(Event.RemotePause, () => TrackPlayer.pause());
+  // In an active listening party, playback is driven by room state — lock-
+  // screen/headset controls have to go through the room (same as the local
+  // play/pause/skip buttons in usePlayback.ts) so every member's player
+  // reacts, instead of this one device quietly diverging from what the room
+  // thinks is happening.
+  TrackPlayer.addEventListener(Event.RemotePlay, () => {
+    const room = useSyncRoom.getState().room;
+    if (room) {useSyncRoom.getState().play(); return;}
+    TrackPlayer.play();
+  });
+  TrackPlayer.addEventListener(Event.RemotePause, () => {
+    const room = useSyncRoom.getState().room;
+    if (room) {useSyncRoom.getState().pause(); return;}
+    TrackPlayer.pause();
+  });
   TrackPlayer.addEventListener(Event.RemoteStop, () => TrackPlayer.stop());
-  TrackPlayer.addEventListener(Event.RemoteNext, () =>
-    TrackPlayer.skipToNext().catch(() => {}),
-  );
-  TrackPlayer.addEventListener(Event.RemotePrevious, () =>
-    TrackPlayer.skipToPrevious().catch(() => {}),
-  );
+  TrackPlayer.addEventListener(Event.RemoteNext, () => {
+    const room = useSyncRoom.getState().room;
+    if (room) {useSyncRoom.getState().skipTo(room.currentIndex + 1); return;}
+    TrackPlayer.skipToNext().catch(() => {});
+  });
+  TrackPlayer.addEventListener(Event.RemotePrevious, () => {
+    const room = useSyncRoom.getState().room;
+    if (room) {useSyncRoom.getState().skipTo(Math.max(0, room.currentIndex - 1)); return;}
+    TrackPlayer.skipToPrevious().catch(() => {});
+  });
   TrackPlayer.addEventListener(Event.RemoteSeek, ({ position }) =>
     TrackPlayer.seekTo(position),
   );
