@@ -14,6 +14,22 @@ import type { ExtractedFormat, FlatCandidate } from './ytExtractor';
 
 const NETWORK_ERROR_CODE = 'E_YT_NETWORK';
 const IOS_CLIENT = 'IOS';
+// youtubei.js's calls have no built-in timeout — on a stalled connection
+// (not dead, just stuck) they can hang far longer than any reasonable UI
+// wait, with no error ever surfacing to trigger backend.ts's retry. This
+// bounds the wait without actually cancelling the underlying request (no
+// AbortSignal plumbed through youtubei.js's public API).
+const RESOLVE_TIMEOUT_MS = 20_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('YouTube request timeout')), ms);
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (err) => { clearTimeout(timer); reject(err); },
+    );
+  });
+}
 
 let innertube: Promise<Innertube> | undefined;
 
@@ -38,8 +54,8 @@ function rethrowTagged(err: unknown): never {
 
 export async function search(query: string): Promise<FlatCandidate[]> {
   try {
-    const yt = await getInnertube();
-    const results = await yt.search(query, { type: 'video' });
+    const yt = await withTimeout(getInnertube(), RESOLVE_TIMEOUT_MS);
+    const results = await withTimeout(yt.search(query, { type: 'video' }), RESOLVE_TIMEOUT_MS);
     const videos = (results.videos ?? results.results ?? []) as {
       id?: string;
       title?: string | { text?: string };
@@ -65,8 +81,8 @@ const bestByBitrate = <T extends { bitrate?: number }>(formats: T[]): T =>
 
 export async function extract(videoId: string): Promise<ExtractedFormat> {
   try {
-    const yt = await getInnertube();
-    const info = await yt.getBasicInfo(videoId, { client: IOS_CLIENT });
+    const yt = await withTimeout(getInnertube(), RESOLVE_TIMEOUT_MS);
+    const info = await withTimeout(yt.getBasicInfo(videoId, { client: IOS_CLIENT }), RESOLVE_TIMEOUT_MS);
 
     if (info.playability_status?.status !== 'OK') {
       throw new Error(info.playability_status?.reason || 'Video unavailable');
@@ -90,7 +106,7 @@ export async function extract(videoId: string): Promise<ExtractedFormat> {
     const mp4a = audioFormats.filter((f) => f.mime_type?.includes('mp4a'));
     const best = bestByBitrate(mp4a.length ? mp4a : audioFormats);
 
-    const url = await best.decipher(yt.session.player);
+    const url = await withTimeout(Promise.resolve(best.decipher(yt.session.player)), RESOLVE_TIMEOUT_MS);
     if (!url || typeof url !== 'string') throw new Error('Could not resolve stream URL');
 
     const container = best.mime_type?.includes('webm') ? 'webm' : 'm4a';

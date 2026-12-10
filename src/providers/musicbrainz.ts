@@ -80,7 +80,9 @@ export const isMbid = (id: string): boolean => MBID_RE.test(id);
 const mbFetch = async <T>(path: string, retries = 2): Promise<T | null> => {
   let res: Response;
   try {
-    res = await fetchT(`${API}/${path}`, { headers: { 'User-Agent': UA } }, 7000);
+    // retries=0 — fetchT's own built-in retry would otherwise stack with
+    // this function's own (already-tuned, 503-aware) retry loop below.
+    res = await fetchT(`${API}/${path}`, { headers: { 'User-Agent': UA } }, 12_000, 0);
   } catch (err) {
     if (retries > 0) {
       await new Promise((r) => setTimeout(r, 800));
