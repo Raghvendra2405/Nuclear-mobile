@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import type { AlbumRef, ArtworkSet } from '@nuclearplayer/model';
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -24,7 +25,7 @@ const bestArt = (set?: ArtworkSet): string | undefined =>
 export default function ArtistScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { playTrack } = usePlayback();
+  const { playTrack, playList } = usePlayback();
   const [artist, setArtist] = useState<ArtistDetails | null>(null);
   const [status, setStatus] = useState<'loading' | 'error' | 'done'>('loading');
 
@@ -85,7 +86,18 @@ export default function ArtistScreen() {
 
           {artist.topTracks.length > 0 && (
             <View className="mt-4 px-5">
-              <SectionHeader title="Top tracks" />
+              <SectionHeader
+                title="Top tracks"
+                action={
+                  <Pressable
+                    onPress={() => playList(artist.topTracks)}
+                    hitSlop={10}
+                    className="h-9 w-9 items-center justify-center rounded-full bg-primary active:opacity-80"
+                  >
+                    <Ionicons name="play" size={16} color={colors.foreground} />
+                  </Pressable>
+                }
+              />
               {artist.topTracks.map((track, i) => (
                 <TrackRow
                   key={`${track.source.provider}:${track.source.id}`}

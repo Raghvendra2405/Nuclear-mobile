@@ -1,9 +1,10 @@
+import { Ionicons } from '@expo/vector-icons';
 import type { ArtworkSet } from '@nuclearplayer/model';
 import { formatArtistNames } from '@nuclearplayer/model';
 import { useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Image } from 'expo-image';
-import { ActivityIndicator, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 
 import { EmptyState } from '../../src/components/EmptyState';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
@@ -17,7 +18,7 @@ const bestArt = (set?: ArtworkSet): string | undefined =>
 
 export default function AlbumScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { playTrack } = usePlayback();
+  const { playTrack, playList } = usePlayback();
   const [album, setAlbum] = useState<AlbumDetails | null>(null);
   const [status, setStatus] = useState<'loading' | 'error' | 'done'>('loading');
 
@@ -78,6 +79,15 @@ export default function AlbumScreen() {
               {formatArtistNames(album.artists)}
               {year ? ` · ${year}` : ''}
             </Text>
+            {tracks.length > 0 && (
+              <Pressable
+                onPress={() => playList(tracks)}
+                className="mt-4 flex-row items-center gap-2 rounded-full bg-primary px-6 py-3 active:opacity-80"
+              >
+                <Ionicons name="play" size={18} color={colors.foreground} />
+                <Text className="text-base font-bold text-foreground">Play</Text>
+              </Pressable>
+            )}
           </View>
 
           <View className="mt-4 px-5">
