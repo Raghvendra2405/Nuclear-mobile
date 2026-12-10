@@ -26,6 +26,12 @@ import { colors } from '../../src/theme';
 const trackKey = (t: Track) => `${t.source.provider}:${t.source.id}`;
 const cardArt = (t: Track) => t.artwork?.items?.[t.artwork.items.length - 1]?.url;
 
+// Module-level (not per-render state) so it survives remounts and is shared
+// across every mount of this screen — a plain per-render timestamp would
+// reset on each mount and not actually bound anything.
+let lastRecommendationFetchAt = 0;
+const RECOMMENDATION_THROTTLE_MS = 2 * 60_000;
+
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -61,43 +67,62 @@ export default function HomeScreen() {
   const RECOMMENDATION_SEED_COUNT = 5;
   const seeds = recent.slice(0, RECOMMENDATION_SEED_COUNT);
   const seedsKey = seeds.map(trackKey).join(',');
+  // Expo Router tab screens stay mounted when you switch tabs — without a
+  // bound here, every track change while radio/autoplay is running re-fires
+  // this blend (up to 5 Last.fm + iTunes-enrichment calls), even while
+  // you're not looking at the dashboard, and rapid-fire track changes would
+  // queue up a fetch per change. Throttled to at most once per window,
+  // always eventually resolving for whichever seed set is current when the
+  // window clears rather than silently dropping the latest one.
   useEffect(() => {
     if (seeds.length === 0) {
       setRecommended([]);
       return;
     }
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const seenArtists = new Set<string>();
-    const uniqueSeeds = seeds.filter((t) => {
-      const artist = (t.artists[0]?.name ?? '').toLowerCase();
-      if (!artist || seenArtists.has(artist)) {return false;}
-      seenArtists.add(artist);
-      return true;
-    });
+    const run = () => {
+      lastRecommendationFetchAt = Date.now();
+      const seenArtists = new Set<string>();
+      const uniqueSeeds = seeds.filter((t) => {
+        const artist = (t.artists[0]?.name ?? '').toLowerCase();
+        if (!artist || seenArtists.has(artist)) {return false;}
+        seenArtists.add(artist);
+        return true;
+      });
 
-    Promise.all(
-      uniqueSeeds.map((t) => getRecommendations(t.artists[0]?.name ?? '', t.title).catch(() => [])),
-    ).then((results) => {
-      if (cancelled) {return;}
-      const seen = new Set<string>();
-      const merged: Track[] = [];
-      const maxLen = Math.max(0, ...results.map((r) => r.length));
-      for (let i = 0; i < maxLen; i++) {
-        for (const result of results) {
-          const t = result[i];
-          if (!t) {continue;}
-          const key = trackKey(t);
-          if (seen.has(key)) {continue;}
-          seen.add(key);
-          merged.push(t);
+      Promise.all(
+        uniqueSeeds.map((t) => getRecommendations(t.artists[0]?.name ?? '', t.title).catch(() => [])),
+      ).then((results) => {
+        if (cancelled) {return;}
+        const seen = new Set<string>();
+        const merged: Track[] = [];
+        const maxLen = Math.max(0, ...results.map((r) => r.length));
+        for (let i = 0; i < maxLen; i++) {
+          for (const result of results) {
+            const t = result[i];
+            if (!t) {continue;}
+            const key = trackKey(t);
+            if (seen.has(key)) {continue;}
+            seen.add(key);
+            merged.push(t);
+          }
         }
-      }
-      setRecommended(merged.slice(0, 30));
-    });
+        setRecommended(merged.slice(0, 30));
+      });
+    };
+
+    const elapsed = Date.now() - lastRecommendationFetchAt;
+    if (elapsed >= RECOMMENDATION_THROTTLE_MS) {
+      run();
+    } else {
+      timer = setTimeout(run, RECOMMENDATION_THROTTLE_MS - elapsed);
+    }
 
     return () => {
       cancelled = true;
+      if (timer) {clearTimeout(timer);}
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seedsKey]);

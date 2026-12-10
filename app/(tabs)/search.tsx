@@ -18,6 +18,7 @@ import { TrackRow } from '../../src/components/TrackRow';
 import { searchBackend } from '../../src/data/backend';
 import { trackId } from '../../src/playback/mapTrack';
 import { usePlayback } from '../../src/playback/usePlayback';
+import { useSearchHistory } from '../../src/stores/searchHistory';
 import { colors } from '../../src/theme';
 
 type Status = 'idle' | 'loading' | 'error' | 'done';
@@ -48,6 +49,10 @@ export default function SearchScreen() {
   const { playTrack, prefetch } = usePlayback();
   const router = useRouter();
   const params = useLocalSearchParams<{ q?: string }>();
+  const recentQueries = useSearchHistory((s) => s.queries);
+  const addToHistory = useSearchHistory((s) => s.add);
+  const removeFromHistory = useSearchHistory((s) => s.remove);
+  const clearHistory = useSearchHistory((s) => s.clear);
 
   const [query, setQuery] = useState(params.q ?? '');
 
@@ -88,6 +93,7 @@ export default function SearchScreen() {
         if (cancelled) {return;}
         setResults(r);
         setStatus('done');
+        addToHistory(q);
         // Warm the resolve cache for the top few tracks so tapping one plays
         // near-instantly instead of waiting on a cold resolve.
         if (r.tracks?.length) prefetch(r.tracks);
@@ -149,13 +155,48 @@ export default function SearchScreen() {
         )}
       </View>
 
-      {status === 'idle' && (
+      {status === 'idle' && recentQueries.length === 0 && (
         <View className="mt-16 items-center">
           <Ionicons name="search-outline" size={48} color={colors.border} />
           <Text className="mt-3 text-center text-base text-muted">
             {t('recentSearches')}
           </Text>
         </View>
+      )}
+
+      {status === 'idle' && recentQueries.length > 0 && (
+        <ScrollView
+          className="mt-4"
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingBottom: 32 }}
+          showsVerticalScrollIndicator={false}
+        >
+          <View className="mb-1 flex-row items-center justify-between px-1">
+            <Text className="text-xs font-semibold uppercase tracking-widest text-muted">
+              {t('recentSearches')}
+            </Text>
+            <Pressable onPress={clearHistory} hitSlop={8}>
+              <Text className="text-xs font-semibold text-primary">
+                {t('clearRecentSearches')}
+              </Text>
+            </Pressable>
+          </View>
+          {recentQueries.map((q) => (
+            <Pressable
+              key={q}
+              onPress={() => setQuery(q)}
+              className="flex-row items-center gap-3 rounded-2xl px-1 py-3 active:bg-surfaceElevated"
+            >
+              <Ionicons name="time-outline" size={18} color={colors.muted} />
+              <Text className="flex-1 text-base text-foreground" numberOfLines={1}>
+                {q}
+              </Text>
+              <Pressable hitSlop={10} onPress={() => removeFromHistory(q)}>
+                <Ionicons name="close" size={18} color={colors.muted} />
+              </Pressable>
+            </Pressable>
+          ))}
+        </ScrollView>
       )}
 
       {status === 'loading' && (

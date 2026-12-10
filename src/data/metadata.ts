@@ -230,10 +230,22 @@ export const getRecommendationsMeta = (
         result = await getDiscovery(artist.trim(), lim);
       }
       // Last.fm ships no usable cover art — enrich missing artwork via iTunes.
+      // Capped + cached: uncapped, this fired one uncached iTunes request per
+      // missing-artwork track (up to `lim`, i.e. 50) — a burst of parallel
+      // requests on every cold recommendation batch, slow and prone to
+      // tripping iTunes's rate limit. Capped to the tracks actually visible
+      // without scrolling; cached per title+artist so the same song doesn't
+      // get looked up again across different recommendation batches.
+      const ARTWORK_ENRICH_LIMIT = 8;
       await Promise.all(
-        result.map(async (t) => {
+        result.slice(0, ARTWORK_ENRICH_LIMIT).map(async (t) => {
           if (t.artwork?.items?.length) return;
-          const art = await lookupArtwork(t.title, t.artists[0]?.name ?? '');
+          const artist = t.artists[0]?.name ?? '';
+          const art = await cached(
+            `artwork:${t.title.trim().toLowerCase()}:${artist.trim().toLowerCase()}`,
+            7 * 24 * 60 * 60 * 1000,
+            () => lookupArtwork(t.title, artist),
+          );
           if (art) t.artwork = art;
         }),
       );
