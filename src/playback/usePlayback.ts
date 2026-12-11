@@ -180,6 +180,11 @@ export function usePlayback() {
       void (async () => {
         for (const t of rest) {
           if (playEpoch !== epoch) {return;}
+          // The user can join (or be driven into) a listening party while
+          // this background resolve is still running — the room driver owns
+          // the queue exclusively from that point on, and appending solo
+          // tracks here would bleed unrelated audio into it.
+          if (useSyncRoom.getState().room) {return;}
           try {
             const r = streamUrl(t) ? t : await withResolvedStream(t);
             if (playEpoch !== epoch) {return;}
@@ -215,14 +220,38 @@ export function usePlayback() {
       // Explicit list — don't dilute it with recommendations (recs resume once
       // it ends, via the queue-ended handler).
       setRadioMode(false);
-      const start = asPlayable(tracks[startIndex] ?? tracks[0]);
+
       const np = useNowPlaying.getState();
       const previousTrack = np.track;
-      np.set(asMetadata(start));
-      np.setLoading(true);
-      try {
-        const resolved = streamUrl(start) ? start : await withResolvedStream(start);
+      const safeStart = tracks[startIndex] ? startIndex : 0;
+
+      // Walk forward until a track actually resolves — a single dead/
+      // unplayable track (expired link, no match found) shouldn't take the
+      // whole album/playlist down with it; the background loop below already
+      // skips individual failures the same way once things are underway.
+      let workingIndex = -1;
+      let resolved: Track | undefined;
+      for (let i = safeStart; i < tracks.length; i++) {
         if (playSeq !== mySeq) {return;}
+        const candidate = asPlayable(tracks[i]);
+        np.set(asMetadata(candidate));
+        np.setLoading(true);
+        try {
+          resolved = streamUrl(candidate) ? candidate : await withResolvedStream(candidate);
+          workingIndex = i;
+          break;
+        } catch {
+          // try the next track
+        }
+      }
+      if (playSeq !== mySeq) {return;}
+      if (workingIndex === -1 || !resolved) {
+        np.set(previousTrack);
+        np.setLoading(false);
+        throw new Error('Could not play any track in this list');
+      }
+
+      try {
         await playQueue([resolved], 0);
       } catch (err) {
         if (playSeq === mySeq) {np.set(previousTrack);}
@@ -230,14 +259,19 @@ export function usePlayback() {
       } finally {
         if (playSeq === mySeq) {np.setLoading(false);}
       }
-      // Enqueue the tracks after the start one, in order, resolving as we go.
-      // Captured after playQueue (which just bumped it) — if a different
-      // playback session starts before this loop finishes, playEpoch moves
-      // on and this loop stops instead of adding stale tracks to the new queue.
+      // Enqueue the tracks after the one that actually started, in order,
+      // resolving as we go. Captured after playQueue (which just bumped it) —
+      // if a different playback session starts before this loop finishes,
+      // playEpoch moves on and this loop stops instead of adding stale tracks
+      // to the new queue.
       const epoch = playEpoch;
       void (async () => {
-        for (const raw of tracks.slice(startIndex + 1)) {
+        for (const raw of tracks.slice(workingIndex + 1)) {
           if (playEpoch !== epoch) {return;}
+          // See the identical guard in playTrack — a party joined mid-resolve
+          // takes over the queue, and appending here would bleed solo audio
+          // into it.
+          if (useSyncRoom.getState().room) {return;}
           const t = asPlayable(raw);
           try {
             const r = streamUrl(t) ? t : await withResolvedStream(t);

@@ -233,14 +233,24 @@ async function onPlaybackError(): Promise<void> {
         if (model) {
           try {
             const refreshed = await refreshStreamCandidate(model);
+            // The backoff + resolve above can take a couple of seconds — the
+            // user may have since tapped a different track (or the queue
+            // shifted for some other reason) while this was in flight.
+            // Re-check right before mutating rather than trusting the index/
+            // id captured at the top, otherwise this silently swaps out
+            // whatever the user picked next for the track that just failed.
+            const nowActive = await TrackPlayer.getActiveTrack();
+            const nowId = nowActive?.id != null ? String(nowActive.id) : undefined;
+            const nowIndex = await TrackPlayer.getActiveTrackIndex();
+            if (nowId !== id || nowIndex == null) {return;}
             const rntp = toRNTPTrack(refreshed);
             if (rntp) {
-              await TrackPlayer.remove(activeIndex);
-              await TrackPlayer.add(rntp, activeIndex);
+              await TrackPlayer.remove(nowIndex);
+              await TrackPlayer.add(rntp, nowIndex);
               const meta = { ...refreshed };
               delete meta.streamCandidates;
               remember([meta]);
-              await TrackPlayer.skip(activeIndex);
+              await TrackPlayer.skip(nowIndex);
               await TrackPlayer.play();
               return;
             }
@@ -249,7 +259,11 @@ async function onPlaybackError(): Promise<void> {
             // now) — fall through to a plain retry of the existing entry.
           }
         }
-        await TrackPlayer.retry();
+        // Same staleness concern applies to the plain retry fallback below.
+        const stillActive = await TrackPlayer.getActiveTrack();
+        if (stillActive?.id != null && String(stillActive.id) === id) {
+          await TrackPlayer.retry();
+        }
         return;
       }
       retryCounts.delete(id);
@@ -314,9 +328,20 @@ async function onProgress({
   const id = active?.id != null ? String(active.id) : undefined;
   if (!id) {return;}
   const remaining = duration - position;
-  if (remaining > 0 && remaining <= FADE_OUT_SEC && fadingOutTrackId !== id) {
-    fadingOutTrackId = id;
-    rampVolume(1, 0, remaining * 1000);
+  if (remaining > 0 && remaining <= FADE_OUT_SEC) {
+    if (fadingOutTrackId !== id) {
+      fadingOutTrackId = id;
+      rampVolume(1, 0, remaining * 1000);
+    }
+  } else if (fadingOutTrackId === id) {
+    // A backward seek (or a repeat-one loop restarting the same track) moved
+    // playback back out of the fade-out window after the fade had already
+    // started or finished — without this, the ramp either keeps heading
+    // toward 0 regardless of the new position, or (once it already hit 0)
+    // just stays silent, since a track change is otherwise the only place
+    // volume gets restored.
+    fadingOutTrackId = undefined;
+    rampVolume(0, 1, FADE_IN_SEC * 1000);
   }
 }
 

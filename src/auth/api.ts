@@ -2,7 +2,10 @@
 // host/port as the WebSocket sync connection (see src/sync/store.ts) — just
 // http(s):// instead of ws(s)://.
 const WS_URL = process.env.EXPO_PUBLIC_SYNC_SERVER_URL ?? 'ws://localhost:8787';
-export const HTTP_BASE = WS_URL.replace(/^ws/, 'http');
+// `^ws` alone also matches the "ws" prefix of "wss://", turning it into the
+// malformed "httpss://" instead of "https://" — matters once the server
+// moves off plaintext ws:// and this needs to upgrade to https:// too.
+export const HTTP_BASE = WS_URL.replace(/^ws(s?):\/\//, 'http$1://');
 
 const TIMEOUT_MS = 10_000;
 
@@ -42,9 +45,21 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   // password, invalid input) — treat it like unreachable so callers that
   // distinguish NetworkError from a real rejection (restore()'s "stay logged
   // in offline" path) handle it the same way, instead of e.g. signing the
-  // user out because the server happened to be temporarily overloaded.
-  if (res.status >= 500) {throw new NetworkError('Server is temporarily unavailable.');}
-  const data = await res.json();
+  // user out because the server happened to be temporarily overloaded. A 429
+  // (rate-limited) is the same story — transient, not a verdict on this
+  // session — and without this, restore() hitting a rate limit on /auth/me
+  // would wipe a perfectly valid stored session and bounce the user to login.
+  if (res.status >= 500 || res.status === 429) {throw new NetworkError('Server is temporarily unavailable.');}
+  let data: { error?: string } | undefined;
+  try {
+    data = await res.json();
+  } catch {
+    // A non-JSON body (an HTML error page from a reverse proxy, a 404 for a
+    // route that isn't actually deployed yet, etc.) previously surfaced as a
+    // raw "JSON Parse error: ..." straight to the user instead of a readable
+    // message.
+    throw new Error('Something went wrong. Try again.');
+  }
   if (!res.ok) {throw new Error(data?.error ?? 'Something went wrong.');}
   return data as T;
 }
@@ -61,6 +76,12 @@ export const verifyOtp = (otpToken: string, code: string) =>
 export const login = (email: string, password: string) =>
   post<{ token: string; user: AuthUser }>('/auth/login', { email, password });
 
+export const forgotPassword = (email: string) =>
+  post<{ otpToken: string }>('/auth/forgot-password', { email });
+
+export const resetPassword = (otpToken: string, code: string, newPassword: string) =>
+  post<{ token: string; user: AuthUser }>('/auth/reset-password', { otpToken, code, newPassword });
+
 export async function fetchMe(token: string): Promise<AuthUser> {
   let res: Response;
   try {
@@ -70,8 +91,16 @@ export async function fetchMe(token: string): Promise<AuthUser> {
   } catch {
     throw new NetworkError('Could not reach the server.');
   }
-  if (res.status >= 500) {throw new NetworkError('Server is temporarily unavailable.');}
-  const data = await res.json();
+  if (res.status >= 500 || res.status === 429) {throw new NetworkError('Server is temporarily unavailable.');}
+  let data: { user?: AuthUser; error?: string };
+  try {
+    data = await res.json();
+  } catch {
+    // Same non-JSON-body concern as post() above — this specifically feeds
+    // restore()'s "stay logged in offline" decision, so treat it as
+    // unreachable/misbehaving rather than a real session rejection.
+    throw new NetworkError('Server is temporarily unavailable.');
+  }
   if (!res.ok) {throw new Error(data?.error ?? 'Session expired');}
   return data.user as AuthUser;
 }

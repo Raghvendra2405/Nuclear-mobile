@@ -22,7 +22,6 @@ export default function SettingsScreen() {
   const logout = useAuth((s) => s.logout);
 
   const rows: Row[] = [
-    { icon: 'server-outline', label: t('sources'), href: '/sources' },
     { icon: 'heart-outline', label: t('favoriteArtists'), href: '/favorite-artists' },
     { icon: 'list-outline', label: t('playlists'), href: '/playlists' },
     { icon: 'download-outline', label: 'Downloads', href: '/downloads' },

@@ -9,6 +9,7 @@ import { formatDuration } from '../format';
 import { thumbUrl, trackId } from '../playback/mapTrack';
 import { remember } from '../playback/queueRegistry';
 import { usePlayback } from '../playback/usePlayback';
+import { useFavorites } from '../stores/favorites';
 import { showToast } from '../stores/toast';
 import { colors } from '../theme';
 import { DownloadButton } from './DownloadButton';
@@ -27,6 +28,9 @@ export const TrackRow: FC<TrackRowProps> = ({ track, index, onPress, loading }) 
   const router = useRouter();
   const { addToQueue } = usePlayback();
   const [menuOpen, setMenuOpen] = useState(false);
+  const favorites = useFavorites((s) => s.tracks);
+  const toggleFavorite = useFavorites((s) => s.toggle);
+  const isFav = favorites.some((t) => trackId(t) === trackId(track));
 
   const handleAddToQueue = () => {
     addToQueue(track)
@@ -81,6 +85,8 @@ export const TrackRow: FC<TrackRowProps> = ({ track, index, onPress, loading }) 
       onClose={() => setMenuOpen(false)}
       onAddToQueue={handleAddToQueue}
       onAddToPlaylist={handleAddToPlaylist}
+      isFavorite={isFav}
+      onToggleFavorite={() => toggleFavorite(track)}
     />
   </Pressable>
   );

@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { FlatList, Pressable, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../src/components/EmptyState';
 import { ScreenHeader } from '../src/components/ScreenHeader';
@@ -12,6 +13,7 @@ import { colors } from '../src/theme';
 
 export default function AddToPlaylistScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<{ id?: string }>();
   const nowPlaying = useNowPlaying((s) => s.track);
   // A specific track (e.g. from a TrackRow's "add to playlist" action) takes
@@ -85,7 +87,7 @@ export default function AddToPlaylistScreen() {
       <FlatList
         data={playlists}
         keyExtractor={(p) => p.id}
-        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32, flexGrow: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 + insets.bottom, flexGrow: 1 }}
         renderItem={({ item }) => (
           <Pressable
             onPress={() => addTo(item.id)}

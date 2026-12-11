@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, ScrollView, Text, View } from 'react-native';
 import { useProgress } from 'react-native-track-player';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../src/components/EmptyState';
 import { ScreenHeader } from '../src/components/ScreenHeader';
@@ -9,6 +10,7 @@ import { useNowPlaying } from '../src/stores/nowPlaying';
 import { colors } from '../src/theme';
 
 export default function LyricsScreen() {
+  const insets = useSafeAreaInsets();
   const track = useNowPlaying((s) => s.track);
   const { position } = useProgress(400);
   const [lyrics, setLyrics] = useState<Lyrics | null>(null);
@@ -87,7 +89,7 @@ export default function LyricsScreen() {
           ref={listRef}
           data={synced}
           keyExtractor={(_, i) => String(i)}
-          contentContainerStyle={{ paddingHorizontal: 24, paddingVertical: 24 }}
+          contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 24, paddingBottom: 24 + insets.bottom }}
           showsVerticalScrollIndicator={false}
           onScrollToIndexFailed={() => {}}
           renderItem={({ item, index }) => (

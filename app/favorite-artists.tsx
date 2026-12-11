@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { FlatList, Pressable, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../src/components/EmptyState';
 import { ScreenHeader } from '../src/components/ScreenHeader';
@@ -9,6 +10,7 @@ import { colors } from '../src/theme';
 
 export default function FavoriteArtistsScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const tracks = useFavorites((s) => s.tracks);
 
   // Derive unique artists (with a track count) from favorited tracks.
@@ -26,7 +28,7 @@ export default function FavoriteArtistsScreen() {
       <FlatList
         data={artists}
         keyExtractor={(a) => a.name}
-        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32, flexGrow: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 + insets.bottom, flexGrow: 1 }}
         renderItem={({ item }) => (
           <Pressable
             onPress={() =>

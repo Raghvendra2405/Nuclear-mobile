@@ -14,6 +14,7 @@ import DraggableFlatList, {
   ScaleDecorator,
 } from 'react-native-draggable-flatlist';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../src/components/EmptyState';
 import { ScreenHeader } from '../src/components/ScreenHeader';
@@ -76,6 +77,7 @@ function JoinOrCreate() {
 }
 
 function ActiveRoom() {
+  const insets = useSafeAreaInsets();
   const room = useSyncRoom((s) => s.room)!;
   const status = useSyncRoom((s) => s.status);
   const isHost = useSyncRoom((s) => s.isHost);
@@ -155,7 +157,7 @@ function ActiveRoom() {
         ) : room.mode === 'host-only' ? (
           <View className="mx-5 mb-4 flex-row items-center gap-2 rounded-2xl bg-surface px-4 py-2.5">
             <Ionicons name="volume-mute-outline" size={16} color={colors.muted} />
-            <Text className="text-xs text-muted">Audio plays on the host's device only</Text>
+            <Text className="text-xs text-muted">Audio plays on the host&apos;s device only</Text>
           </View>
         ) : null}
 
@@ -197,7 +199,7 @@ function ActiveRoom() {
         <DraggableFlatList
           data={upNext}
           keyExtractor={({ item }) => item.track.id}
-          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 }}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 + insets.bottom }}
           ListHeaderComponent={
             upNext.length > 0 ? (
               <Text className="mb-1 px-1 text-xs font-semibold uppercase tracking-widest text-muted">

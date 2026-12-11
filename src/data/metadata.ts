@@ -254,11 +254,20 @@ export const getRecommendationsMeta = (
   );
 };
 
+// Bucketed to 5s, same tolerance as the YT resolve cache — different
+// recordings of the same title+artist (radio edit vs. extended mix, etc.)
+// can have different durations and genuinely different synced lyrics
+// timing, so omitting duration from the key let them share one cached result.
+const lyricsDurationBucket = (durationSec?: number): string =>
+  durationSec == null ? '' : String(Math.round(durationSec / 5) * 5);
+
 export const getLyricsMeta = (
   title: string,
   artist: string,
   durationSec?: number,
 ): Promise<Lyrics | null> =>
-  cached(`lyrics:${title.trim().toLowerCase()}:${artist.trim().toLowerCase()}`, 60 * 60 * 1000, () =>
-    getLyrics(title.trim(), artist.trim(), durationSec),
+  cached(
+    `lyrics:${title.trim().toLowerCase()}:${artist.trim().toLowerCase()}:${lyricsDurationBucket(durationSec)}`,
+    60 * 60 * 1000,
+    () => getLyrics(title.trim(), artist.trim(), durationSec),
   );

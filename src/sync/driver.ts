@@ -43,20 +43,24 @@ async function applyRoomState(room: RoomState): Promise<void> {
     // the host switched modes mid-session).
     const isHost = useSyncRoom.getState().isHost;
     if (room.mode === 'host-only' && !isHost) {
-      if (loadedTrackId !== null) {
-        await TrackPlayer.pause();
-        await TrackPlayer.reset();
-        loadedTrackId = null;
-      }
+      // loadedTrackId only tracks what *this driver* has loaded — it's still
+      // null the moment a room is joined even if solo playback was already
+      // running beforehand, so gating the stop on it left pre-existing solo
+      // audio playing right through a host-only join. Stop unconditionally;
+      // pause()/reset() on an already-idle player is a cheap no-op.
+      await TrackPlayer.pause().catch(() => {});
+      await TrackPlayer.reset().catch(() => {});
+      loadedTrackId = null;
       return;
     }
 
     const current = room.queue[room.currentIndex];
     if (!current) {
-      if (loadedTrackId !== null) {
-        await TrackPlayer.reset();
-        loadedTrackId = null;
-      }
+      // Same reasoning as above — an empty room must stop whatever's
+      // playing, not just whatever this driver itself previously loaded.
+      await TrackPlayer.pause().catch(() => {});
+      await TrackPlayer.reset().catch(() => {});
+      loadedTrackId = null;
       return;
     }
 

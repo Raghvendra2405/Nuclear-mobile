@@ -41,10 +41,20 @@ export const getLyrics = async (
   const headers = { 'User-Agent': UA };
 
   let result: LrclibResult | null = null;
+  // True once either request actually gets a real response from the server
+  // (match or not) — distinguishes "confirmed no lyrics" from "couldn't even
+  // reach lrclib right now". Both used to collapse to the same `null`
+  // return, which the caller's cache (getLyricsMeta) then treated as a
+  // confirmed miss for a full hour, hiding lyrics that do exist for as long
+  // as a brief network blip happened to land on.
+  let reachedServer = false;
   try {
     const q = qs({ track_name: title, artist_name: artist, duration: durationSec ? Math.round(durationSec) : undefined });
     const res = await fetchT(`${API}/get?${q}`, { headers });
-    if (res.ok) result = (await res.json()) as LrclibResult;
+    if (res.ok) {
+      reachedServer = true;
+      result = (await res.json()) as LrclibResult;
+    }
   } catch {
     // fall through to search
   }
@@ -54,6 +64,7 @@ export const getLyrics = async (
       const q = qs({ track_name: title, artist_name: artist });
       const res = await fetchT(`${API}/search?${q}`, { headers });
       if (res.ok) {
+        reachedServer = true;
         const arr = (await res.json()) as LrclibResult[];
         result = arr.find(hasLyrics) ?? null;
       }
@@ -62,7 +73,14 @@ export const getLyrics = async (
     }
   }
 
-  if (!hasLyrics(result)) return null;
+  if (!hasLyrics(result)) {
+    if (!reachedServer) {
+      // Neither attempt got a real response — don't let the caller cache
+      // this as "no lyrics", it's "unknown, try again".
+      throw new Error('Could not reach the lyrics provider.');
+    }
+    return null;
+  }
   // parseLrc returns [] (not undefined) for malformed/unparseable LRC text —
   // an empty-but-truthy array here would make the lyrics screen render a
   // blank synced-lyrics list instead of falling back to the plain text it

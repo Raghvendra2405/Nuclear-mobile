@@ -66,6 +66,16 @@ function outbox(): SQLiteDatabase {
 }
 
 function currentReporter(): Reporter | undefined {
+  // No usable endpoint (e.g. a build configured against a plain-http,
+  // non-localhost server — see `endpoint` above) means upload() will always
+  // bail out immediately. Without this check, markForeground()/
+  // recordPlaybackProgress() would still write listening segments into the
+  // local outbox on every session forever, since the cleanup step only runs
+  // after a successful upload that can now never happen.
+  if (!endpoint) {
+    reporter = undefined;
+    return undefined;
+  }
   const { token, user, status } = useAuth.getState();
   if (status !== 'authed' || !user?.id || !token) {
     reporter = undefined;

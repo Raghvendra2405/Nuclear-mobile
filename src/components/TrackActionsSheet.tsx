@@ -17,6 +17,8 @@ type Props = {
   onClose: () => void;
   onAddToQueue: () => void;
   onAddToPlaylist: () => void;
+  isFavorite: boolean;
+  onToggleFavorite: () => void;
 };
 
 // Themed bottom sheet for per-track actions — RN's built-in Alert renders as
@@ -28,10 +30,20 @@ export const TrackActionsSheet: FC<Props> = ({
   onClose,
   onAddToQueue,
   onAddToPlaylist,
+  isFavorite,
+  onToggleFavorite,
 }) => {
   if (!track) {return null;}
 
+  // Favoriting was previously only reachable from the full Player screen —
+  // every other per-track action (queue, playlist, download) is available
+  // straight from any list, so favorite belongs here too for the same reason.
   const actions: Action[] = [
+    {
+      icon: isFavorite ? 'heart' : 'heart-outline',
+      label: isFavorite ? 'Remove from Favorites' : 'Add to Favorites',
+      onPress: onToggleFavorite,
+    },
     { icon: 'add-circle-outline', label: 'Add to Queue', onPress: onAddToQueue },
     { icon: 'list-circle-outline', label: 'Add to Playlist', onPress: onAddToPlaylist },
   ];

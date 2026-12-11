@@ -4,12 +4,15 @@ import { useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Image } from 'expo-image';
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../../src/components/EmptyState';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
 import { TrackRow } from '../../src/components/TrackRow';
 import { getPlaylistDetail, type PlaylistDetail } from '../../src/data/backend';
 import { usePlayback } from '../../src/playback/usePlayback';
+import { useHeroArtSize } from '../../src/responsive';
+import { showToast } from '../../src/stores/toast';
 import { colors } from '../../src/theme';
 
 const bestArt = (set?: ArtworkSet): string | undefined =>
@@ -17,6 +20,8 @@ const bestArt = (set?: ArtworkSet): string | undefined =>
 
 export default function TopPlaylistScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  const insets = useSafeAreaInsets();
+  const heroSize = useHeroArtSize();
   const { playList } = usePlayback();
   const [playlist, setPlaylist] = useState<PlaylistDetail | null>(null);
   const [status, setStatus] = useState<'loading' | 'error' | 'done'>('loading');
@@ -56,11 +61,14 @@ export default function TopPlaylistScreen() {
 
       {status === 'done' && playlist && (
         <ScrollView
-          contentContainerStyle={{ paddingBottom: 32 }}
+          contentContainerStyle={{ paddingBottom: 32 + insets.bottom }}
           showsVerticalScrollIndicator={false}
         >
           <View className="items-center px-5 pb-2">
-            <View className="h-48 w-48 overflow-hidden rounded-2xl bg-surfaceElevated">
+            <View
+              className="overflow-hidden rounded-2xl bg-surfaceElevated"
+              style={{ width: heroSize, height: heroSize }}
+            >
               {bestArt(playlist.artwork) ? (
                 <Image
                   source={{ uri: bestArt(playlist.artwork) }}
@@ -76,7 +84,7 @@ export default function TopPlaylistScreen() {
             <Text className="mt-1 text-sm text-muted">{tracks.length} tracks</Text>
             {tracks.length > 0 && (
               <Pressable
-                onPress={() => playList(tracks, 0)}
+                onPress={() => playList(tracks, 0).catch(() => showToast("Couldn't play this playlist"))}
                 className="mt-4 flex-row items-center justify-center gap-2 self-stretch rounded-2xl bg-primary py-3 active:opacity-80"
               >
                 <Ionicons name="play" size={20} color={colors.background} />
@@ -93,7 +101,7 @@ export default function TopPlaylistScreen() {
                 key={`${track.source.provider}:${track.source.id}`}
                 track={track}
                 index={i}
-                onPress={() => playList(tracks, i)}
+                onPress={() => playList(tracks, i).catch(() => showToast("Couldn't play this track"))}
               />
             ))}
           </View>

@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { FlatList, Pressable, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../src/components/EmptyState';
 import { ScreenHeader } from '../src/components/ScreenHeader';
@@ -9,6 +10,7 @@ import { useRecentlyPlayed } from '../src/stores/recentlyPlayed';
 import { colors } from '../src/theme';
 
 export default function HistoryScreen() {
+  const insets = useSafeAreaInsets();
   const { playTrack } = usePlayback();
   const tracks = useRecentlyPlayed((s) => s.tracks);
   const clear = useRecentlyPlayed((s) => s.clear);
@@ -28,7 +30,7 @@ export default function HistoryScreen() {
       <FlatList
         data={tracks}
         keyExtractor={(t) => `${t.source.provider}:${t.source.id}`}
-        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32, flexGrow: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 + insets.bottom, flexGrow: 1 }}
         renderItem={({ item, index }) => (
           <TrackRow track={item} index={index} onPress={() => playTrack(item, tracks)} />
         )}

@@ -7,6 +7,7 @@ import DraggableFlatList, {
   ScaleDecorator,
 } from 'react-native-draggable-flatlist';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../../src/components/EmptyState';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
@@ -14,11 +15,13 @@ import { TrackRow } from '../../src/components/TrackRow';
 import { trackId } from '../../src/playback/mapTrack';
 import { usePlayback } from '../../src/playback/usePlayback';
 import { usePlaylists } from '../../src/stores/playlists';
+import { showToast } from '../../src/stores/toast';
 import { colors } from '../../src/theme';
 
 export default function PlaylistDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { playList } = usePlayback();
   const playlist = usePlaylists((s) => s.playlists.find((p) => p.id === id));
   const removePlaylist = usePlaylists((s) => s.remove);
@@ -54,12 +57,12 @@ export default function PlaylistDetailScreen() {
         <DraggableFlatList
           data={playlist.tracks}
           keyExtractor={(t) => trackId(t)}
-          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32, flexGrow: 1 }}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 + insets.bottom, flexGrow: 1 }}
           onDragEnd={({ data }) => reorderTracks(playlist.id, data)}
           ListHeaderComponent={
             playlist.tracks.length > 0 ? (
               <Pressable
-                onPress={() => playList(playlist.tracks, 0)}
+                onPress={() => playList(playlist.tracks, 0).catch(() => showToast("Couldn't play this playlist"))}
                 className="mb-3 flex-row items-center justify-center gap-2 rounded-2xl bg-primary py-3 active:opacity-80"
               >
                 <Ionicons name="play" size={20} color={colors.background} />
@@ -79,7 +82,11 @@ export default function PlaylistDetailScreen() {
                   <TrackRow
                     track={item}
                     index={getIndex() ?? 0}
-                    onPress={() => playList(playlist.tracks, getIndex() ?? 0)}
+                    onPress={() =>
+                      playList(playlist.tracks, getIndex() ?? 0).catch(() =>
+                        showToast("Couldn't play this track"),
+                      )
+                    }
                   />
                 </View>
                 <Pressable

@@ -11,6 +11,7 @@ import TrackPlayer, {
   type Track as RNTPTrack,
   useActiveTrack,
 } from 'react-native-track-player';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../src/components/EmptyState';
 import { ScreenHeader } from '../src/components/ScreenHeader';
@@ -74,6 +75,7 @@ const Row = ({
 );
 
 export default function QueueScreen() {
+  const insets = useSafeAreaInsets();
   const active = useActiveTrack();
   const [queue, setQueue] = useState<RNTPTrack[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -102,30 +104,47 @@ export default function QueueScreen() {
   const current = queue[activeIndex];
   const upNext = queue.slice(activeIndex + 1);
 
-  // Look up the track's *current* index at the moment of the tap rather than
-  // trusting a position captured at render time — a precomputed index goes
-  // stale the instant an earlier remove/skip shifts the native queue, so two
-  // rapid taps (remove track 3, then what looks like track 4) can otherwise
-  // act on the wrong, already-shifted track.
-  const currentIndexOf = async (id?: string): Promise<number> => {
-    if (id == null) {return -1;}
+  // Resolve the *current* index of the row that was actually tapped, rather
+  // than trusting either a stale position or a plain id search. The queue
+  // allows the same song more than once, so two rows can share an id — a
+  // plain `findIndex` by id always lands on the first occurrence, meaning
+  // tapping play/remove on a later duplicate silently acted on the earlier
+  // one instead. The position captured at render time disambiguates
+  // duplicates correctly as long as nothing else moved the queue out from
+  // under it in the meantime; falling back to an id search only covers that
+  // rarer edge case (e.g. a rapid-fire remove just above it shifted things).
+  const resolveTargetIndex = async (
+    expectedId: string | undefined,
+    renderedAbsoluteIndex: number,
+  ): Promise<number> => {
+    if (expectedId == null) {return -1;}
     const q = await TrackPlayer.getQueue();
-    return q.findIndex((t) => t.id === id);
+    if (q[renderedAbsoluteIndex]?.id != null && String(q[renderedAbsoluteIndex].id) === expectedId) {
+      return renderedAbsoluteIndex;
+    }
+    return q.findIndex((t) => t.id === expectedId);
   };
 
-  const renderItem = ({ item, drag, isActive }: RenderItemParams<RNTPTrack>) => {
+  const renderItem = ({ item, getIndex, drag, isActive }: RenderItemParams<RNTPTrack>) => {
+    const renderedAbsoluteIndex = activeIndex + 1 + (getIndex() ?? -1);
     return (
       <ScaleDecorator>
         <Row
           track={item}
           onPress={async () => {
-            const idx = await currentIndexOf(item.id != null ? String(item.id) : undefined);
+            const idx = await resolveTargetIndex(
+              item.id != null ? String(item.id) : undefined,
+              renderedAbsoluteIndex,
+            );
             if (idx === -1) {return;}
             await TrackPlayer.skip(idx);
             await TrackPlayer.play();
           }}
           onRemove={async () => {
-            const idx = await currentIndexOf(item.id != null ? String(item.id) : undefined);
+            const idx = await resolveTargetIndex(
+              item.id != null ? String(item.id) : undefined,
+              renderedAbsoluteIndex,
+            );
             if (idx === -1) {return;}
             await TrackPlayer.remove(idx);
             await refresh();
@@ -150,14 +169,14 @@ export default function QueueScreen() {
         ) : (
           <DraggableFlatList
             data={upNext}
-            keyExtractor={(track) => String(track.id)}
+            keyExtractor={(track, index) => `${track.id}-${index}`}
             renderItem={renderItem}
             onDragEnd={async ({ from, to }) => {
               if (from === to) {return;}
               await TrackPlayer.move(activeIndex + 1 + from, activeIndex + 1 + to);
               await refresh();
             }}
-            contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 }}
+            contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 + insets.bottom }}
             ListHeaderComponent={
               <>
                 {current && (

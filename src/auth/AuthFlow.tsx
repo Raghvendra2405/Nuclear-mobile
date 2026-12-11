@@ -18,7 +18,7 @@ import { useAuth } from './store';
 // is reachable via deep link or back-navigation around the gate in
 // app/_layout.tsx — when unauthenticated, this component is the *entire*
 // rendered tree, so there's no route to the real app to slip through.
-type Mode = 'login' | 'register' | 'verify';
+type Mode = 'login' | 'register' | 'verify' | 'forgot' | 'reset';
 
 const Field: FC<{
   label: string;
@@ -81,6 +81,12 @@ export const AuthFlow: FC = () => {
   const [otpToken, setOtpToken] = useState<string | null>(null);
   const [code, setCode] = useState('');
 
+  // forgot/reset-password fields
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [resetOtpToken, setResetOtpToken] = useState<string | null>(null);
+  const [resetCode, setResetCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+
   const loginWithPassword = useAuth((s) => s.loginWithPassword);
   const setSession = useAuth((s) => s.setSession);
 
@@ -135,6 +141,45 @@ export const AuthFlow: FC = () => {
     }
   };
 
+  const handleForgotPassword = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      const { otpToken: token } = await api.forgotPassword(forgotEmail.trim());
+      setResetOtpToken(token);
+      setMode('reset');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send a reset code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetPassword = async () => {
+    if (!resetOtpToken) {return;}
+    setError(null);
+    setLoading(true);
+    try {
+      const { token, user } = await api.resetPassword(resetOtpToken, resetCode.trim(), newPassword);
+      await setSession(token, user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not reset your password.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendReset = async () => {
+    if (!resetOtpToken) {return;}
+    setError(null);
+    try {
+      const { otpToken: token } = await api.resendOtp(resetOtpToken);
+      setResetOtpToken(token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not resend the code.');
+    }
+  };
+
   return (
     <KeyboardAvoidingView
       className="flex-1 bg-background"
@@ -145,14 +190,26 @@ export const AuthFlow: FC = () => {
         keyboardShouldPersistTaps="handled"
       >
         <Text className="mb-1 text-3xl font-bold text-foreground">
-          {mode === 'login' ? 'Welcome back' : mode === 'register' ? 'Create an account' : 'Check your email'}
+          {mode === 'login'
+            ? 'Welcome back'
+            : mode === 'register'
+              ? 'Create an account'
+              : mode === 'verify'
+                ? 'Check your email'
+                : mode === 'forgot'
+                  ? 'Reset your password'
+                  : 'Check your email'}
         </Text>
         <Text className="mb-8 text-base text-muted">
           {mode === 'login'
             ? 'Log in to keep listening.'
             : mode === 'register'
               ? 'A verification code will be emailed to you.'
-              : `Enter the code sent to ${email || 'your email'}.`}
+              : mode === 'verify'
+                ? `Enter the code sent to ${email || 'your email'}.`
+                : mode === 'forgot'
+                  ? "Enter your account's email and we'll send you a reset code."
+                  : `Enter the code sent to ${forgotEmail || 'your email'}, then choose a new password.`}
         </Text>
 
         {error && (
@@ -165,6 +222,12 @@ export const AuthFlow: FC = () => {
           <>
             <Field label="Email" value={loginEmail} onChangeText={setLoginEmail} keyboardType="email-address" />
             <Field label="Password" value={loginPassword} onChangeText={setLoginPassword} secure />
+            <Pressable
+              className="mb-5 items-end"
+              onPress={() => { setError(null); setForgotEmail(loginEmail); setMode('forgot'); }}
+            >
+              <Text className="text-sm font-semibold text-primary">Forgot password?</Text>
+            </Pressable>
             <PrimaryButton label="Log In" onPress={handleLogin} loading={loading} />
             <Pressable className="mt-5 items-center" onPress={() => { setError(null); setMode('register'); }}>
               <Text className="text-sm text-muted">
@@ -193,6 +256,39 @@ export const AuthFlow: FC = () => {
             <Field label="Verification Code" value={code} onChangeText={setCode} keyboardType="number-pad" />
             <PrimaryButton label="Verify" onPress={handleVerify} loading={loading} />
             <Pressable className="mt-5 items-center" onPress={handleResend}>
+              <Text className="text-sm font-semibold text-primary">Resend code</Text>
+            </Pressable>
+          </>
+        )}
+
+        {mode === 'forgot' && (
+          <>
+            <Field
+              label="Email"
+              value={forgotEmail}
+              onChangeText={setForgotEmail}
+              keyboardType="email-address"
+            />
+            <PrimaryButton label="Send Reset Code" onPress={handleForgotPassword} loading={loading} />
+            <Pressable className="mt-5 items-center" onPress={() => { setError(null); setMode('login'); }}>
+              <Text className="text-sm text-muted">
+                Remembered it? <Text className="font-semibold text-primary">Log in</Text>
+              </Text>
+            </Pressable>
+          </>
+        )}
+
+        {mode === 'reset' && (
+          <>
+            <Field
+              label="Reset Code"
+              value={resetCode}
+              onChangeText={setResetCode}
+              keyboardType="number-pad"
+            />
+            <Field label="New Password" value={newPassword} onChangeText={setNewPassword} secure />
+            <PrimaryButton label="Reset Password" onPress={handleResetPassword} loading={loading} />
+            <Pressable className="mt-5 items-center" onPress={handleResendReset}>
               <Text className="text-sm font-semibold text-primary">Resend code</Text>
             </Pressable>
           </>

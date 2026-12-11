@@ -3,6 +3,7 @@ import { formatArtistNames, type Track } from '@nuclearplayer/model';
 import { useState } from 'react';
 import { Image } from 'expo-image';
 import { Alert, FlatList, Pressable, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../src/components/EmptyState';
 import { ScreenHeader } from '../src/components/ScreenHeader';
@@ -14,6 +15,7 @@ import { colors } from '../src/theme';
 const artOf = (t: Track) => t.artwork?.items?.[0]?.url;
 
 export default function DownloadsScreen() {
+  const insets = useSafeAreaInsets();
   const { playTrack } = usePlayback();
   const items = useDownloads((s) => s.items);
   const remove = useDownloads((s) => s.remove);
@@ -91,7 +93,7 @@ export default function DownloadsScreen() {
       <FlatList
         data={tracks}
         keyExtractor={(t) => trackId(t)}
-        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32, flexGrow: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 + insets.bottom, flexGrow: 1 }}
         renderItem={({ item }) => {
           const id = trackId(item);
           const isSelected = selected.has(id);

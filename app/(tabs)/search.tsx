@@ -19,6 +19,7 @@ import { searchBackend } from '../../src/data/backend';
 import { trackId } from '../../src/playback/mapTrack';
 import { usePlayback } from '../../src/playback/usePlayback';
 import { useSearchHistory } from '../../src/stores/searchHistory';
+import { showToast } from '../../src/stores/toast';
 import { colors } from '../../src/theme';
 
 type Status = 'idle' | 'loading' | 'error' | 'done';
@@ -100,7 +101,7 @@ export default function SearchScreen() {
       } catch {
         if (!cancelled) {setStatus('error');}
       }
-    }, 400);
+    }, 500);
 
     return () => {
       cancelled = true;
@@ -114,7 +115,9 @@ export default function SearchScreen() {
     try {
       await playTrack(track);
     } catch {
-      // Resolution/playback failed — leave the row and let the user retry.
+      // Resolution/playback failed — leave the row and let the user retry,
+      // but say so rather than failing silently with no feedback at all.
+      showToast("Couldn't play this track");
     } finally {
       setResolvingId(null);
     }

@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { FlatList, Pressable, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../src/components/EmptyState';
 import { ScreenHeader } from '../src/components/ScreenHeader';
@@ -10,6 +11,7 @@ import { colors } from '../src/theme';
 
 export default function PlaylistsScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const playlists = usePlaylists((s) => s.playlists);
   const create = usePlaylists((s) => s.create);
   const [name, setName] = useState('');
@@ -42,7 +44,7 @@ export default function PlaylistsScreen() {
       <FlatList
         data={playlists}
         keyExtractor={(p) => p.id}
-        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32, flexGrow: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 + insets.bottom, flexGrow: 1 }}
         renderItem={({ item }) => (
           <Pressable
             onPress={() =>

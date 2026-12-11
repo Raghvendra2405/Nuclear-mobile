@@ -50,7 +50,7 @@ const ref = (id: number | string, url?: string): ProviderRef => ({
 });
 
 const sized = (
-  entries: Array<[string | undefined, number]>,
+  entries: [string | undefined, number][],
   purpose: 'cover',
 ): ArtworkSet | undefined => {
   const items = entries

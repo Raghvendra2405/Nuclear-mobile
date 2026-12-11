@@ -10,6 +10,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../../src/components/EmptyState';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
@@ -17,6 +18,8 @@ import { SectionHeader } from '../../src/components/SectionHeader';
 import { TrackRow } from '../../src/components/TrackRow';
 import { type ArtistDetails, getArtist } from '../../src/data/backend';
 import { usePlayback } from '../../src/playback/usePlayback';
+import { useCardSize, useHeroArtSize } from '../../src/responsive';
+import { showToast } from '../../src/stores/toast';
 import { colors } from '../../src/theme';
 
 const bestArt = (set?: ArtworkSet): string | undefined =>
@@ -25,6 +28,9 @@ const bestArt = (set?: ArtworkSet): string | undefined =>
 export default function ArtistScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const cardSize = useCardSize();
+  const heroSize = useHeroArtSize();
   const { playTrack, playList } = usePlayback();
   const [artist, setArtist] = useState<ArtistDetails | null>(null);
   const [status, setStatus] = useState<'loading' | 'error' | 'done'>('loading');
@@ -62,11 +68,14 @@ export default function ArtistScreen() {
 
       {status === 'done' && artist && (
         <ScrollView
-          contentContainerStyle={{ paddingBottom: 32 }}
+          contentContainerStyle={{ paddingBottom: 32 + insets.bottom }}
           showsVerticalScrollIndicator={false}
         >
           <View className="items-center px-5 pb-2">
-            <View className="h-40 w-40 overflow-hidden rounded-full bg-surfaceElevated">
+            <View
+              className="overflow-hidden rounded-full bg-surfaceElevated"
+              style={{ width: heroSize, height: heroSize }}
+            >
               {bestArt(artist.artwork) ? (
                 <Image
                   source={{ uri: bestArt(artist.artwork) }}
@@ -90,7 +99,7 @@ export default function ArtistScreen() {
                 title="Top tracks"
                 action={
                   <Pressable
-                    onPress={() => playList(artist.topTracks)}
+                    onPress={() => playList(artist.topTracks).catch(() => showToast("Couldn't play these tracks"))}
                     hitSlop={10}
                     className="h-9 w-9 items-center justify-center rounded-full bg-primary active:opacity-80"
                   >
@@ -125,9 +134,13 @@ export default function ArtistScreen() {
                     onPress={() =>
                       router.push({ pathname: '/album/[id]', params: { id: album.source.id } })
                     }
-                    className="w-36 active:opacity-80"
+                    className="active:opacity-80"
+                    style={{ width: cardSize }}
                   >
-                    <View className="h-36 w-36 overflow-hidden rounded-2xl bg-surfaceElevated">
+                    <View
+                      className="overflow-hidden rounded-2xl bg-surfaceElevated"
+                      style={{ width: cardSize, height: cardSize }}
+                    >
                       {bestArt(album.artwork) ? (
                         <Image
                           source={{ uri: bestArt(album.artwork) }}

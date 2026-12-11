@@ -60,11 +60,13 @@ export default function TabsLayout() {
   // Props typed loosely: React Navigation's internal ColorValue type (string |
   // number | OpaqueColorValue, version-dependent) isn't worth chasing exactly
   // here — Ionicons accepts the same broad color type Navigation passes in.
-  const icon =
-    (name: IoniconName) =>
-    ({ color, size }: { focused: boolean; color: unknown; size: number }) => (
+  const icon = (name: IoniconName) => {
+    const TabIcon = ({ color, size }: { focused: boolean; color: unknown; size: number }) => (
       <Ionicons name={name} color={color as string} size={size} />
     );
+    TabIcon.displayName = `TabIcon(${name})`;
+    return TabIcon;
+  };
 
   return (
     <Tabs

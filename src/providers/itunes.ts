@@ -130,7 +130,7 @@ export const search = async (
 ): Promise<SearchResults> => {
   const wanted = new Set(types);
   const results: SearchResults = {};
-  const tasks: Array<Promise<void>> = [];
+  const tasks: Promise<void>[] = [];
   if (wanted.has('artists')) {
     tasks.push(
       itunesSearch(query, 'musicArtist', limit).then((d) => {

@@ -15,8 +15,13 @@ type LastfmImage = { '#text'?: string; size?: string };
 type LastfmSimilar = { name: string; artist?: { name: string }; image?: LastfmImage[] };
 
 const ref = (id: string): ProviderRef => ({ provider: PROVIDER, id });
+// \p{L}/\p{N} (Unicode letter/number), not a-z0-9 — the ASCII-only version
+// stripped entire non-Latin names down to nothing (and accented Latin names
+// down to their unaccented skeleton), so two different tracks could collide
+// on the same slug and get treated as the same track id downstream (shared
+// download/stream-lookup/dedup entries).
 const slug = (s: string): string =>
-  s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+  s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/(^-|-$)/g, '');
 
 // Last.fm's "no image" placeholder hash — treat as no artwork.
 const PLACEHOLDER = '2a96cbd8b46e442fc41c2b86b821562f';

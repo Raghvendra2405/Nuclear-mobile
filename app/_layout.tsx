@@ -13,6 +13,7 @@ import { AuthFlow } from '../src/auth/AuthFlow';
 import { useAuth } from '../src/auth/store';
 import { ToastHost } from '../src/components/ToastHost';
 import { setupPlayer } from '../src/playback/setup';
+import { clearLocalLibrary } from '../src/stores/libraryReset';
 import { startSyncDriver } from '../src/sync/driver';
 import { useSyncRoom } from '../src/sync/store';
 import { colors } from '../src/theme';
@@ -37,6 +38,11 @@ export default function RootLayout() {
     const unsubAuth = useAuth.subscribe((state, prev) => {
       if (prev.status === 'authed' && state.status === 'guest') {
         useSyncRoom.getState().leaveRoom();
+        // Local playlists/favorites/downloads/history/search-history and
+        // in-progress playback are account-independent storage — without
+        // this, a different person signing in on the same device would see
+        // (and keep hearing) whatever the previous account left behind.
+        clearLocalLibrary().catch(() => {});
       }
     });
 

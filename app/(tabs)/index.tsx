@@ -20,6 +20,7 @@ import {
 } from '../../src/data/backend';
 import { greeting } from '../../src/format';
 import { usePlayback } from '../../src/playback/usePlayback';
+import { useCardSize } from '../../src/responsive';
 import { useRecentlyPlayed } from '../../src/stores/recentlyPlayed';
 import { colors } from '../../src/theme';
 
@@ -34,6 +35,7 @@ const RECOMMENDATION_THROTTLE_MS = 2 * 60_000;
 
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
+  const cardSize = useCardSize();
   const router = useRouter();
   const { playTrack, togglePlay } = usePlayback();
   const activeTrack = useActiveTrack();
@@ -226,9 +228,13 @@ export default function HomeScreen() {
               <Pressable
                 key={trackKey(track)}
                 onPress={() => playTrack(track, section.tracks)}
-                className="w-36 active:opacity-80"
+                className="active:opacity-80"
+                style={{ width: cardSize }}
               >
-                <View className="h-36 w-36 overflow-hidden rounded-2xl bg-surfaceElevated">
+                <View
+                  className="overflow-hidden rounded-2xl bg-surfaceElevated"
+                  style={{ width: cardSize, height: cardSize }}
+                >
                   {cardArt(track) ? (
                     <Image
                       source={{ uri: cardArt(track) }}
@@ -268,9 +274,13 @@ export default function HomeScreen() {
               <Pressable
                 key={trackKey(track)}
                 onPress={() => playTrack(track, recommended)}
-                className="w-36 active:opacity-80"
+                className="active:opacity-80"
+                style={{ width: cardSize }}
               >
-                <View className="h-36 w-36 overflow-hidden rounded-2xl bg-surfaceElevated">
+                <View
+                  className="overflow-hidden rounded-2xl bg-surfaceElevated"
+                  style={{ width: cardSize, height: cardSize }}
+                >
                   {cardArt(track) ? (
                     <Image
                       source={{ uri: cardArt(track) }}
@@ -310,9 +320,13 @@ export default function HomeScreen() {
               <Pressable
                 key={pl.id}
                 onPress={() => router.push({ pathname: '/toplist/[id]', params: { id: pl.id } })}
-                className="w-36 active:opacity-80"
+                className="active:opacity-80"
+                style={{ width: cardSize }}
               >
-                <View className="h-36 w-36 overflow-hidden rounded-2xl bg-surfaceElevated">
+                <View
+                  className="overflow-hidden rounded-2xl bg-surfaceElevated"
+                  style={{ width: cardSize, height: cardSize }}
+                >
                   {pl.artwork?.items?.[pl.artwork.items.length - 1]?.url ? (
                     <Image
                       source={{ uri: pl.artwork.items[pl.artwork.items.length - 1].url }}

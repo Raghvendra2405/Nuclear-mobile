@@ -58,6 +58,13 @@ let lastMessageAt = 0;
 // create-room would spin up a brand new empty room and orphan everyone else
 // still in the old one.
 let reconnectCode: string | undefined;
+// True while a create-room/join-room (including an automatic rejoin after a
+// drop) is in flight and hasn't been confirmed by a room-state message yet.
+// Lets the 'error' handler tell "this rejected the room we were trying to
+// (re)join" apart from an error about some unrelated in-room action (add-to-
+// queue, set-mode, etc.), which shouldn't boot the user out of a room they're
+// still actually in.
+let awaitingRoomConfirmation = false;
 
 // A connection that stops receiving data (socket half-open, OS silently
 // suspended the app's network in the background, etc.) can sit in
@@ -132,7 +139,12 @@ function ensureConnected(): void {
 
   socket.onopen = () => {
     if (ws !== socket) {return;} // superseded before it even finished connecting
-    useSyncRoom.setState({ status: 'connected' });
+    // Deliberately not setting status to 'connected' here — the socket being
+    // open doesn't mean the room (re)join that's about to be sent actually
+    // succeeded. That flips to 'connected' only once a room-state message
+    // confirms it below, otherwise a rejected rejoin (room expired, "Room not
+    // found") hid the reconnecting indicator before the rejection even came
+    // back, with nothing to reveal the room was actually gone.
     startPingLoop();
     send({ type: 'ping', clientTime: Date.now() });
   };
@@ -149,7 +161,9 @@ function ensureConnected(): void {
     switch (msg.type) {
       case 'room-state':
         reconnectCode = msg.room.code;
+        awaitingRoomConfirmation = false;
         useSyncRoom.setState({
+          status: 'connected',
           room: msg.room,
           selfId: msg.selfId || useSyncRoom.getState().selfId,
           isHost: msg.isHost,
@@ -165,7 +179,19 @@ function ensureConnected(): void {
         break;
       }
       case 'error':
-        useSyncRoom.setState({ error: msg.message });
+        if (awaitingRoomConfirmation) {
+          // This almost certainly rejected the (re)join itself (e.g. "Room
+          // not found" for a room that expired while disconnected) — without
+          // clearing the stale room here, the app kept showing the old room,
+          // kept blocking solo playback (blockedByParty() checks room !==
+          // null), and had no way to ever recover since nothing else clears
+          // it.
+          awaitingRoomConfirmation = false;
+          reconnectCode = undefined;
+          useSyncRoom.setState({ error: msg.message, room: null, selfId: null, isHost: false });
+        } else {
+          useSyncRoom.setState({ error: msg.message });
+        }
         break;
     }
   };
@@ -182,6 +208,7 @@ function ensureConnected(): void {
       setTimeout(() => {
         if (reconnectCode === undefined) {return;}
         const code = reconnectCode;
+        awaitingRoomConfirmation = true;
         ensureConnected();
         withOpenSocket(() => send({ type: 'join-room', code }));
       }, 1500);
@@ -204,12 +231,14 @@ export const useSyncRoom = create<SyncState>()((set) => ({
 
   createRoom: () => {
     reconnectCode = undefined; // set once the server confirms the new room's code
+    awaitingRoomConfirmation = true;
     ensureConnected();
     withOpenSocket(() => send({ type: 'create-room' }));
   },
 
   joinRoom: (code) => {
     reconnectCode = code;
+    awaitingRoomConfirmation = true;
     ensureConnected();
     withOpenSocket(() => send({ type: 'join-room', code }));
   },

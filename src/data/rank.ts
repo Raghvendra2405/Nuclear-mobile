@@ -24,11 +24,19 @@ const JUNK = [
   'mashup',
 ];
 
-const scoreCandidate = (e: FlatCandidate, query: string, durationSec?: number): number => {
+const scoreCandidate = (e: FlatCandidate, query: string, durationSec?: number, artist?: string): number => {
   let score = 0;
   const channel = (e.channel ?? '').toLowerCase();
   if (channel.endsWith('- topic')) score += 50; // auto-generated clean audio
   if (channel.includes('vevo') || channel.includes('official')) score += 20;
+  // Independent/underground artists rarely get a YT Music "- Topic" channel,
+  // so without this they score the same as any random reupload/lyric-video
+  // channel that happens to match the title text equally well — ties then
+  // get decided by raw search-result order instead of by who actually
+  // uploaded it. A channel name containing the artist's name is strong
+  // evidence it's the artist's own upload.
+  const normArtist = norm(artist ?? '');
+  if (normArtist && norm(channel).includes(normArtist)) score += 35;
 
   const title = norm(e.title ?? '');
   const q = norm(query);
@@ -49,13 +57,29 @@ const scoreCandidate = (e: FlatCandidate, query: string, durationSec?: number): 
   return score;
 };
 
+// A search with zero genuinely related results still always had *some*
+// least-bad candidate, which plain reduce() would accept and the caller
+// would cache with no expiry — a completely unrelated video permanently
+// cached as "the" match for that artist/title. Requiring at least half the
+// query's words to actually appear in the winning candidate's title blocks
+// that while still allowing typos/alternate romanizations that share most
+// of the words.
+const MIN_TITLE_OVERLAP = 0.5;
+
 export const pickBestCandidate = (
   candidates: FlatCandidate[],
   query: string,
   durationSec?: number,
-): FlatCandidate | undefined =>
-  candidates.length
-    ? candidates.reduce((best, c) =>
-        scoreCandidate(c, query, durationSec) > scoreCandidate(best, query, durationSec) ? c : best,
-      )
-    : undefined;
+  artist?: string,
+): FlatCandidate | undefined => {
+  if (!candidates.length) {return undefined;}
+  const best = candidates.reduce((best, c) =>
+    scoreCandidate(c, query, durationSec, artist) > scoreCandidate(best, query, durationSec, artist)
+      ? c
+      : best,
+  );
+  const words = norm(query).split(' ').filter(Boolean);
+  const title = norm(best.title ?? '');
+  const overlap = words.filter((w) => title.includes(w)).length / Math.max(1, words.length);
+  return overlap >= MIN_TITLE_OVERLAP ? best : undefined;
+};

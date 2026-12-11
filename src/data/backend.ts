@@ -47,12 +47,8 @@ export type {
 
 // PHASE 1 — metadata (search/artist/album/dashboard/discovery/playlists/
 // recommendations/lyrics) now runs ON-DEVICE (see ./metadata + ../providers), so
-// browsing needs no server and is instant. Only stream *resolution* still uses
-// the hosted backend, because that needs yt-dlp.
-//
-// Backend base URL (resolution only). Set via EXPO_PUBLIC_BACKEND_URL; falls
-// back to localhost for USB/adb-reverse dev.
-const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL ?? 'http://localhost:4000';
+// browsing needs no server and is instant. Stream resolution is on-device too
+// (see ./ytExtractor) — no hosted backend is involved anywhere anymore.
 
 // Resolved googlevideo URLs are IP-bound to whichever host resolved them (the
 // backend). Fetching through the backend's /stream proxy means the IP matches
@@ -158,6 +154,15 @@ async function withNetworkRetry<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+// Shared by resolveStreamCandidate and refreshStreamCandidate so both agree
+// on exactly how a track maps to a search-cache key.
+function buildSearchQuery(track: Track): { query: string; artist?: string; durationSec?: number } {
+  const artist = track.artists?.[0]?.name;
+  const query = [artist, track.title].filter(Boolean).join(' ').trim() || track.title;
+  const durationSec = track.durationMs ? Math.round(track.durationMs / 1000) : undefined;
+  return { query, artist, durationSec };
+}
+
 // Resolve a playable stream for a track by title (+ first artist). Cached/deduped.
 export async function resolveStreamCandidate(track: Track): Promise<StreamCandidate> {
   const key = resolveKey(track);
@@ -165,14 +170,12 @@ export async function resolveStreamCandidate(track: Track): Promise<StreamCandid
   if (existing) {return existing;}
 
   const request = (async () => {
-    const artist = track.artists?.[0]?.name;
-    const query = [artist, track.title].filter(Boolean).join(' ').trim() || track.title;
-    const durationSec = track.durationMs ? Math.round(track.durationMs / 1000) : undefined;
+    const { query, artist, durationSec } = buildSearchQuery(track);
 
     let best = getCachedSearch(query, durationSec);
     if (!best) {
       const results = await withNetworkRetry(() => searchVideos(query));
-      best = pickBestCandidate(results, query, durationSec) ?? undefined;
+      best = pickBestCandidate(results, query, durationSec, artist) ?? undefined;
       if (!best) throw new Error('No matching video found');
       setCachedSearch(query, best, durationSec);
     }
@@ -247,8 +250,22 @@ export async function withResolvedStream(track: Track): Promise<Track> {
 // assumed TTL). Evicts the specific stream-cache row first so the resolve
 // can't just hand back the same dead URL.
 export async function refreshStreamCandidate(track: Track): Promise<Track> {
-  const staleId = track.streamCandidates?.[0]?.source?.id;
+  // `track` is frequently a registry-recalled entry whose streamCandidates
+  // were already stripped before being remembered (see usePlayback's
+  // asMetadata) — in that case there's no track.streamCandidates[0] to read
+  // an id from, so the eviction below silently never ran and this handed
+  // back the exact same dead cached stream URL that just failed. Falling
+  // back to the cached search mapping finds the same video id without
+  // needing it to still be attached to the track.
+  const { query, durationSec } = buildSearchQuery(track);
+  const staleId = track.streamCandidates?.[0]?.source?.id ?? getCachedSearch(query, durationSec)?.id;
   if (staleId) {evictCachedStream(staleId);}
   const candidate = await resolveStreamCandidate(track);
-  return { ...track, streamCandidates: [candidate] };
+  // Whatever was previously playing failed — that can be a missing/corrupt
+  // local download just as easily as a dead stream URL. mapTrack.ts's
+  // streamUrl() always prefers localFile over streamCandidates, so leaving a
+  // (possibly now-missing) local file reference in the returned track would
+  // silently undo this refresh by sending playback right back to it.
+  const { localFile, ...rest } = track;
+  return { ...rest, streamCandidates: [candidate] };
 }
