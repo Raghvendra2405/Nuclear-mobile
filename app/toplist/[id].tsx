@@ -1,12 +1,13 @@
-import { Ionicons } from '@expo/vector-icons';
 import type { ArtworkSet } from '@nuclearplayer/model';
 import { useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Image } from 'expo-image';
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { CollectionPlaybackActions } from '../../src/components/CollectionPlaybackActions';
 import { EmptyState } from '../../src/components/EmptyState';
+import { PlaylistDownloadButton } from '../../src/components/PlaylistDownloadButton';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
 import { TrackRow } from '../../src/components/TrackRow';
 import { getPlaylistDetail, type PlaylistDetail } from '../../src/data/backend';
@@ -23,27 +24,25 @@ export default function TopPlaylistScreen() {
   const insets = useSafeAreaInsets();
   const heroSize = useHeroArtSize();
   const { playList } = usePlayback();
-  const [playlist, setPlaylist] = useState<PlaylistDetail | null>(null);
-  const [status, setStatus] = useState<'loading' | 'error' | 'done'>('loading');
+  const [response, setResponse] = useState<{ id: string; playlist: PlaylistDetail | null }>();
 
   useEffect(() => {
     let cancelled = false;
-    setStatus('loading');
     getPlaylistDetail(id)
       .then((p) => {
-        if (!cancelled) {
-          setPlaylist(p);
-          setStatus('done');
-        }
+        if (!cancelled) setResponse({ id, playlist: p });
       })
       .catch(() => {
-        if (!cancelled) setStatus('error');
+        if (!cancelled) setResponse({ id, playlist: null });
       });
     return () => {
       cancelled = true;
     };
   }, [id]);
 
+  const current = response?.id === id ? response : undefined;
+  const playlist = current?.playlist;
+  const status = !current ? 'loading' : playlist ? 'done' : 'error';
   const tracks = playlist?.tracks ?? [];
 
   return (
@@ -60,11 +59,13 @@ export default function TopPlaylistScreen() {
       )}
 
       {status === 'done' && playlist && (
-        <ScrollView
-          contentContainerStyle={{ paddingBottom: 32 + insets.bottom }}
+        <FlatList
+          data={tracks}
+          keyExtractor={(track, index) => `${track.source.provider}:${track.source.id}:${index}`}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 + insets.bottom }}
           showsVerticalScrollIndicator={false}
-        >
-          <View className="items-center px-5 pb-2">
+          ListHeaderComponent={
+          <View className="items-center pb-4">
             <View
               className="overflow-hidden rounded-2xl bg-surfaceElevated"
               style={{ width: heroSize, height: heroSize }}
@@ -83,29 +84,21 @@ export default function TopPlaylistScreen() {
             </Text>
             <Text className="mt-1 text-sm text-muted">{tracks.length} tracks</Text>
             {tracks.length > 0 && (
-              <Pressable
-                onPress={() => playList(tracks, 0).catch(() => showToast("Couldn't play this playlist"))}
-                className="mt-4 flex-row items-center justify-center gap-2 self-stretch rounded-2xl bg-primary py-3 active:opacity-80"
-              >
-                <Ionicons name="play" size={20} color={colors.background} />
-                <Text className="text-base font-semibold" style={{ color: colors.background }}>
-                  Play
-                </Text>
-              </Pressable>
+              <View className="mt-4 gap-2 self-stretch">
+                <CollectionPlaybackActions tracks={tracks} errorMessage="Couldn't play this playlist" />
+                <PlaylistDownloadButton tracks={tracks} />
+              </View>
             )}
           </View>
-
-          <View className="mt-4 px-5">
-            {tracks.map((track, i) => (
-              <TrackRow
-                key={`${track.source.provider}:${track.source.id}`}
-                track={track}
-                index={i}
-                onPress={() => playList(tracks, i).catch(() => showToast("Couldn't play this track"))}
-              />
-            ))}
-          </View>
-        </ScrollView>
+          }
+          renderItem={({ item, index }) => (
+            <TrackRow
+              track={item}
+              index={index}
+              onPress={() => playList(tracks, index).catch(() => showToast("Couldn't play this track"))}
+            />
+          )}
+        />
       )}
     </View>
   );

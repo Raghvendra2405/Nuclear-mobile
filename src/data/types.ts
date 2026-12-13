@@ -50,3 +50,9 @@ export type LyricLine = { timeMs: number; text: string };
 export type Lyrics = { plain?: string; synced?: LyricLine[]; source: string };
 
 export type SearchType = 'artists' | 'albums' | 'tracks';
+export type SearchOptions = {
+  types?: SearchType[];
+  limit?: number;
+  lyrics?: boolean;
+  signal?: AbortSignal;
+};

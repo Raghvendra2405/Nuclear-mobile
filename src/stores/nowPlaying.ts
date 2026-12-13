@@ -4,9 +4,7 @@ import { create } from 'zustand';
 // The shared @nuclearplayer/model Track currently loaded for playback.
 // react-native-track-player's useActiveTrack only exposes the RNTP track shape;
 // this keeps the richer model Track around (for artwork, artists, favoriting).
-// `loading` is true from the moment a track is tapped until playback starts, so
-// the UI (mini player) can show it immediately instead of feeling frozen while
-// the stream resolves.
+// `loading` tracks a pending play request while `track` describes the active audio.
 type NowPlayingState = {
   track: Track | null;
   loading: boolean;

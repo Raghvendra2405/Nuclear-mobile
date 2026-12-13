@@ -1,85 +1,76 @@
-// Candidate ranking — ported as-is from the backend's ytdlp.ts scoreCandidate,
-// so a video matching the search query by title/channel/duration wins over
-// just "whatever NewPipeExtractor ranked first", same logic that was already
-// tuned and tested server-side.
+import type { Track } from '@nuclearplayer/model';
+
 import type { FlatCandidate } from './ytExtractor';
 
-// \p{L}/\p{N} (Unicode letter/number) rather than a-z0-9 — the ASCII-only
-// version stripped non-Latin scripts entirely, so e.g. a Japanese title
-// normalized to an empty string and could never score any title-match
-// points at all, regardless of how well it actually matched.
-const norm = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export const normalizeName = (value: string): string =>
+  value.normalize('NFKC').toLowerCase().replace(/['’]/gu, '')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 
-const JUNK = [
-  'live',
-  'cover',
-  'remix',
-  'reaction',
-  'sped up',
-  'slowed',
-  'karaoke',
-  'instrumental',
-  '8d',
-  'nightcore',
-  'mashup',
+export const containsPhrase = (text: string, phrase: string): boolean =>
+  Boolean(phrase) && ` ${text} `.includes(` ${phrase} `);
+
+const artistNames = (track: Track): string[] => track.artists.flatMap(({ name }) =>
+  [name, ...name.split(/\s+(?:&|and|feat\.?|ft\.?)\s+|[,·]/iu)].map(normalizeName),
+).filter(Boolean);
+
+const VERSION_MARKERS = [
+  'live', 'cover', 'remix', 'mix', 'reaction', 'sped up', 'slowed', 'karaoke',
+  'instrumental', 'acoustic', 'reprise', '8d', 'nightcore', 'mashup', 'lofi', 'lo fi',
+  'reverb', 'medley', 'extended', 'edit', 'tribute', 'shorts', 'teaser',
 ];
 
-const scoreCandidate = (e: FlatCandidate, query: string, durationSec?: number, artist?: string): number => {
-  let score = 0;
-  const channel = (e.channel ?? '').toLowerCase();
-  if (channel.endsWith('- topic')) score += 50; // auto-generated clean audio
-  if (channel.includes('vevo') || channel.includes('official')) score += 20;
-  // Independent/underground artists rarely get a YT Music "- Topic" channel,
-  // so without this they score the same as any random reupload/lyric-video
-  // channel that happens to match the title text equally well — ties then
-  // get decided by raw search-result order instead of by who actually
-  // uploaded it. A channel name containing the artist's name is strong
-  // evidence it's the artist's own upload.
-  const normArtist = norm(artist ?? '');
-  if (normArtist && norm(channel).includes(normArtist)) score += 35;
+// Album and video lengths can differ by a short intro or outro.
+export function matchesDuration(expectedMs?: number, actualMs?: number): boolean {
+  if (!expectedMs || !actualMs) return true;
+  const tolerance = Math.max(10_000, Math.min(20_000, expectedMs * 0.08));
+  return Math.abs(expectedMs - actualMs) <= tolerance;
+}
 
-  const title = norm(e.title ?? '');
-  const q = norm(query);
-  const words = q.split(' ').filter(Boolean);
-  const overlap = words.filter((w) => title.includes(w)).length / Math.max(1, words.length);
-  score += overlap * 30;
+export function rankCandidates(track: Track, candidates: FlatCandidate[]): FlatCandidate[] {
+  const title = normalizeName(track.title);
+  const artists = artistNames(track);
+  const ranked = candidates.flatMap((candidate) => {
+    const candidateTitle = normalizeName(candidate.title);
+    const channel = normalizeName(candidate.channel);
+    if (!containsPhrase(candidateTitle, title)) return [];
+    if (!matchesDuration(track.durationMs, candidate.durationSec * 1000)) return [];
+    if (VERSION_MARKERS.some((marker) =>
+      containsPhrase(candidateTitle, marker) && !containsPhrase(title, marker),
+    )) return [];
 
-  for (const bad of JUNK) {
-    if (title.includes(bad) && !q.includes(bad)) score -= 25;
+    const channelArtist = artists.some((name) => containsPhrase(channel, name));
+    // Only check the portion outside the song title. An artist name that
+    // happens to be part of the title is no evidence of who recorded it.
+    const titleCredit = ` ${candidateTitle} `.replace(` ${title} `, ' ');
+    const creditedArtist = artists.some((name) => containsPhrase(titleCredit, name));
+    if (artists.length && !channelArtist && !creditedArtist) return [];
+    const exactTitle = candidateTitle === title;
+    if (!artists.length && (!exactTitle || !track.durationMs || !candidate.durationSec)) return [];
+
+    const difference = track.durationMs && candidate.durationSec
+      ? Math.abs(track.durationMs / 1000 - candidate.durationSec) : 10;
+    const score = Number(exactTitle) * 40 + Number(channelArtist) * 25 +
+      Number(creditedArtist) * 10 + Number(channel.endsWith(' topic')) * 10 - difference;
+    return [{ candidate, score }];
+  });
+  return ranked.sort((a, b) => b.score - a.score).map(({ candidate }) => candidate);
+}
+
+// Saregama's catalog recording, verified against the original artist credits
+// and release length. Also used to identify legacy offline copies to replace.
+export function knownRecording(track: Track): FlatCandidate | undefined {
+  if (normalizeName(track.title) !== 'dabya ni karde') return undefined;
+  const artists = artistNames(track);
+  if (!artists.includes('bintu pabra') && !artists.includes('ndee kundu')) return undefined;
+  if (!matchesDuration(220_000, track.durationMs)) return undefined;
+  return { id: 'KBhwuAWYd8E', title: 'Dabya Ni Karde', channel: 'Bintu Pabra & Ndee Kundu', durationSec: 220 };
+}
+
+export function playableLocalFile(track: Track): Track['localFile'] {
+  const known = knownRecording(track);
+  const file = track.localFile;
+  if (known && (file?.mediaSource?.provider !== 'youtube' || file.mediaSource.id !== known.id)) {
+    return undefined;
   }
-
-  if (durationSec && e.durationSec) {
-    const diff = Math.abs(e.durationSec - durationSec);
-    if (diff <= 3) score += 40;
-    else if (diff <= 8) score += 20;
-    else score -= Math.min(30, diff);
-  }
-  return score;
-};
-
-// A search with zero genuinely related results still always had *some*
-// least-bad candidate, which plain reduce() would accept and the caller
-// would cache with no expiry — a completely unrelated video permanently
-// cached as "the" match for that artist/title. Requiring at least half the
-// query's words to actually appear in the winning candidate's title blocks
-// that while still allowing typos/alternate romanizations that share most
-// of the words.
-const MIN_TITLE_OVERLAP = 0.5;
-
-export const pickBestCandidate = (
-  candidates: FlatCandidate[],
-  query: string,
-  durationSec?: number,
-  artist?: string,
-): FlatCandidate | undefined => {
-  if (!candidates.length) {return undefined;}
-  const best = candidates.reduce((best, c) =>
-    scoreCandidate(c, query, durationSec, artist) > scoreCandidate(best, query, durationSec, artist)
-      ? c
-      : best,
-  );
-  const words = norm(query).split(' ').filter(Boolean);
-  const title = norm(best.title ?? '');
-  const overlap = words.filter((w) => title.includes(w)).length / Math.max(1, words.length);
-  return overlap >= MIN_TITLE_OVERLAP ? best : undefined;
-};
+  return file;
+}

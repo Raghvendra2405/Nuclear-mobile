@@ -15,14 +15,16 @@ import type {
   AlbumDetails,
   ArtistDetails,
   DashboardSection,
-  Lyrics,
   LyricLine,
+  Lyrics,
   PlaylistDetail,
   PlaylistSummary,
+  SearchOptions,
   SearchType,
 } from './types';
-import { extractFormat, searchVideos } from './ytExtractor';
-import { pickBestCandidate } from './rank';
+import { knownRecording, matchesDuration, playableLocalFile, rankCandidates } from './rank';
+import { extractFormat, searchVideos, type ExtractedFormat, type FlatCandidate } from './ytExtractor';
+import { searchMusicTracks } from './youtubeInnertube';
 import {
   evictCachedSearch,
   evictCachedStream,
@@ -65,9 +67,9 @@ export function streamProxyUrl(url: string): string {
 
 export async function searchBackend(
   query: string,
-  opts?: { types?: SearchType[]; limit?: number },
+  opts?: SearchOptions,
 ): Promise<SearchResults> {
-  return searchMetadata(query, { types: opts?.types, limit: opts?.limit });
+  return searchMetadata(query, opts);
 }
 
 export async function getArtist(id: string): Promise<ArtistDetails> {
@@ -129,6 +131,7 @@ const PROVIDER = 'youtube';
 // the resolved stream (video id -> CDN url, TTL'd under the CDN's lifetime).
 // Concurrent requests for the same track still share one extraction.
 const resolveInflight = new Map<string, Promise<StreamCandidate>>();
+const extractInflight = new Map<string, Promise<ExtractedFormat>>();
 
 const resolveKey = (track: Track): string =>
   `${track.source.provider}:${track.source.id}`;
@@ -144,6 +147,8 @@ const NETWORK_RETRY_DELAY_MS = 500;
 const errorCode = (err: unknown): string | undefined =>
   err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : undefined;
 
+export const isStreamNetworkError = (err: unknown): boolean => errorCode(err) === NETWORK_ERROR_CODE;
+
 async function withNetworkRetry<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
@@ -154,69 +159,123 @@ async function withNetworkRetry<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+function resolveFormat(videoId: string): Promise<ExtractedFormat> {
+  const existing = extractInflight.get(videoId);
+  if (existing) return existing;
+  const cached = getCachedStream(videoId);
+  if (cached) return Promise.resolve(cached);
+  const request = withNetworkRetry(() => extractFormat(videoId)).then((format) => {
+    setCachedStream(videoId, format);
+    return format;
+  }).finally(() => extractInflight.delete(videoId));
+  extractInflight.set(videoId, request);
+  return request;
+}
+
 // Shared by resolveStreamCandidate and refreshStreamCandidate so both agree
 // on exactly how a track maps to a search-cache key.
-function buildSearchQuery(track: Track): { query: string; artist?: string; durationSec?: number } {
+function buildSearchQuery(track: Track) {
   const artist = track.artists?.[0]?.name;
   const query = [artist, track.title].filter(Boolean).join(' ').trim() || track.title;
   const durationSec = track.durationMs ? Math.round(track.durationMs / 1000) : undefined;
-  return { query, artist, durationSec };
+  return { query, cacheKey: `${resolveKey(track)}:${query}`, durationSec };
 }
 
-// Resolve a playable stream for a track by title (+ first artist). Cached/deduped.
+function recordingRef(track: Track): FlatCandidate | undefined {
+  if (track.source.provider !== PROVIDER || !/^[\w-]{11}$/.test(track.source.id)) return undefined;
+  return {
+    id: track.source.id,
+    title: track.title,
+    channel: track.artists.map(({ name }) => name).join(' & '),
+    durationSec: track.durationMs ? Math.round(track.durationMs / 1000) : 0,
+  };
+}
+
+// Resolve a playable stream using a catalog recording ID or a validated match.
 export async function resolveStreamCandidate(track: Track): Promise<StreamCandidate> {
   const key = resolveKey(track);
   const existing = resolveInflight.get(key);
   if (existing) {return existing;}
 
   const request = (async () => {
-    const { query, artist, durationSec } = buildSearchQuery(track);
+    const { query, cacheKey, durationSec } = buildSearchQuery(track);
+    const attempted = new Set<string>();
+    let failure: unknown = new Error('No matching recording found');
 
-    let best = getCachedSearch(query, durationSec);
-    if (!best) {
-      const results = await withNetworkRetry(() => searchVideos(query));
-      best = pickBestCandidate(results, query, durationSec, artist) ?? undefined;
-      if (!best) throw new Error('No matching video found');
-      setCachedSearch(query, best, durationSec);
-    }
-
-    let format = getCachedStream(best.id);
-    if (!format) {
+    async function tryRecording(match: FlatCandidate): Promise<StreamCandidate | undefined> {
+      if (attempted.has(match.id)) return undefined;
+      attempted.add(match.id);
       try {
-        format = await withNetworkRetry(() => extractFormat(best.id));
+        const format = await resolveFormat(match.id);
+        const durationMs = format.durationMs || (match.durationSec ? match.durationSec * 1000 : undefined);
+        if (!matchesDuration(track.durationMs, durationMs)) throw new Error('Recording length does not match');
+
+        const source: ProviderRef = { provider: PROVIDER, id: match.id };
+        const stream: Stream = {
+          url: format.url,
+          protocol: 'https',
+          mimeType: format.container === 'm4a' ? 'audio/mp4' : undefined,
+          bitrateKbps: format.bitrateKbps,
+          codec: format.codec,
+          container: format.container,
+          durationMs,
+          source,
+        };
+        return {
+          id: match.id,
+          title: match.title,
+          durationMs,
+          stream,
+          lastResolvedAtIso: new Date().toISOString(),
+          failed: false,
+          source,
+        };
       } catch (err) {
-        // The cached video id may itself be dead (removed/private) — drop the
-        // match so the next attempt re-searches instead of retrying it forever.
-        evictCachedSearch(query, durationSec);
-        throw err;
+        // A network outage does not invalidate a previously verified match.
+        if (errorCode(err) === NETWORK_ERROR_CODE) throw err;
+        failure = err;
+        return undefined;
       }
-      setCachedStream(best.id, format);
     }
-    const source: ProviderRef = { provider: PROVIDER, id: best.id };
-    const durationMs = format.durationMs || (best.durationSec ? best.durationSec * 1000 : undefined);
 
-    const stream: Stream = {
-      url: format.url,
-      protocol: 'https',
-      mimeType: format.container === 'm4a' ? 'audio/mp4' : undefined,
-      bitrateKbps: format.bitrateKbps,
-      codec: format.codec,
-      container: format.container,
-      durationMs,
-      source,
-    };
+    const direct = knownRecording(track) ?? recordingRef(track);
+    if (direct) {
+      const resolved = await tryRecording(direct);
+      if (resolved) return resolved;
+      throw failure;
+    }
 
-    const candidate: StreamCandidate = {
-      id: best.id,
-      title: best.title,
-      durationMs,
-      stream,
-      lastResolvedAtIso: new Date().toISOString(),
-      failed: false,
-      source,
-    };
+    const cachedMatch = getCachedSearch(cacheKey, durationSec);
+    if (cachedMatch) {
+      const resolved = await tryRecording(cachedMatch);
+      if (resolved) return resolved;
+      evictCachedSearch(cacheKey, durationSec);
+    }
 
-    return candidate;
+    async function tryMatches(candidates: FlatCandidate[]): Promise<StreamCandidate | undefined> {
+      const matches = rankCandidates(track, candidates).filter(({ id }) => !attempted.has(id));
+      for (const match of matches.slice(0, 2)) {
+        const resolved = await tryRecording(match);
+        if (resolved) {
+          setCachedSearch(cacheKey, match, durationSec);
+          return resolved;
+        }
+      }
+      return undefined;
+    }
+
+    try {
+      const songs = await searchMusicTracks(query, 8);
+      const resolved = await tryMatches(songs.flatMap((song) => recordingRef(song) ?? []));
+      if (resolved) return resolved;
+    } catch (err) {
+      if (errorCode(err) === NETWORK_ERROR_CODE) throw err;
+      failure = err;
+    }
+
+    const resolved = await tryMatches(await withNetworkRetry(() => searchVideos(query)));
+    if (resolved) return resolved;
+    throw failure;
   })();
 
   resolveInflight.set(key, request);
@@ -227,21 +286,11 @@ export async function resolveStreamCandidate(track: Track): Promise<StreamCandid
   }
 }
 
-// Fire-and-forget: warm the resolve cache for a track the user is likely to play
-// next (e.g. top search results, the next queue item) so the eventual tap/skip
-// is instant. Cheap no-op on an already-cached track; never throws.
-export function prefetchStream(track: Track): void {
-  if (!track?.source?.id) {return;}
-  resolveStreamCandidate(track).catch(() => {});
-}
-
-// Return the track with a resolved stream attached. No-op if it already has one.
+// Resolve fresh URLs via the cache and ignore resolver state from older app versions.
 export async function withResolvedStream(track: Track): Promise<Track> {
-  const hasStream = track.streamCandidates?.some((c) => !c.failed && c.stream?.url);
-  if (hasStream) {return track;}
-
+  if (playableLocalFile(track)?.fileUri) return track;
   const candidate = await resolveStreamCandidate(track);
-  return { ...track, streamCandidates: [candidate] };
+  return { ...track, localFile: undefined, streamCandidates: [candidate] };
 }
 
 // Force a fresh stream resolution even if the track already carries a
@@ -257,8 +306,9 @@ export async function refreshStreamCandidate(track: Track): Promise<Track> {
   // back the exact same dead cached stream URL that just failed. Falling
   // back to the cached search mapping finds the same video id without
   // needing it to still be attached to the track.
-  const { query, durationSec } = buildSearchQuery(track);
-  const staleId = track.streamCandidates?.[0]?.source?.id ?? getCachedSearch(query, durationSec)?.id;
+  const { cacheKey, durationSec } = buildSearchQuery(track);
+  const staleId = (knownRecording(track) ?? recordingRef(track))?.id ??
+    getCachedSearch(cacheKey, durationSec)?.id;
   if (staleId) {evictCachedStream(staleId);}
   const candidate = await resolveStreamCandidate(track);
   // Whatever was previously playing failed — that can be a missing/corrupt

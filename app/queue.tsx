@@ -1,6 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
+import { formatArtistNames } from '@nuclearplayer/model';
 import { Image } from 'expo-image';
-import { useEffect, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import DraggableFlatList, {
   type RenderItemParams,
@@ -15,6 +17,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../src/components/EmptyState';
 import { ScreenHeader } from '../src/components/ScreenHeader';
+import { artworkUrl, trackId } from '../src/playback/mapTrack';
+import { currentQueueSession, notifyQueueChanged, usePlaybackQueue } from '../src/playback/queueRegistry';
+import { refillRadio } from '../src/playback/service';
+import { usePlayback } from '../src/playback/usePlayback';
+import { useAutoplay } from '../src/stores/autoplay';
+import { showToast } from '../src/stores/toast';
+import { useSyncRoom } from '../src/sync/store';
 import { colors } from '../src/theme';
 
 const Row = ({
@@ -25,7 +34,7 @@ const Row = ({
   onDrag,
   isActive,
 }: {
-  track: RNTPTrack;
+  track: Pick<RNTPTrack, 'artist' | 'artwork' | 'title'>;
   active?: boolean;
   onPress?: () => void;
   onRemove?: () => void;
@@ -34,6 +43,7 @@ const Row = ({
 }) => (
   <Pressable
     onPress={onPress}
+    accessibilityRole={onPress ? 'button' : undefined}
     className="flex-row items-center gap-4 rounded-2xl px-3 py-3 active:bg-surfaceElevated"
     style={{ opacity: isActive ? 0.7 : 1 }}
   >
@@ -67,7 +77,7 @@ const Row = ({
       </Pressable>
     )}
     {onDrag && (
-      <Pressable hitSlop={10} onPressIn={onDrag}>
+      <Pressable hitSlop={10} onLongPress={onDrag}>
         <Ionicons name="reorder-three-outline" size={22} color={colors.muted} />
       </Pressable>
     )}
@@ -77,78 +87,57 @@ const Row = ({
 export default function QueueScreen() {
   const insets = useSafeAreaInsets();
   const active = useActiveTrack();
-  const [queue, setQueue] = useState<RNTPTrack[]>([]);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const activeId = active?.id;
+  const revision = usePlaybackQueue((state) => state.revision);
+  const suggestions = usePlaybackQueue((state) => state.autoplaySuggestions);
+  const autoplayEnabled = useAutoplay((state) => state.enabled);
+  const inParty = useSyncRoom((state) => Boolean(state.room));
+  const { playTrack } = usePlayback();
+  const mutations = useRef(Promise.resolve());
+  const [{ queue, activeIndex }, setSnapshot] = useState({ queue: [] as RNTPTrack[], activeIndex: -1 });
 
-  const refresh = async () => {
-    try {
-      const q = await TrackPlayer.getQueue();
-      const idx = (await TrackPlayer.getActiveTrackIndex()) ?? 0;
-      setQueue(q);
-      setActiveIndex(idx);
-    } catch {
-      // player not ready
-    }
-  };
+  useFocusEffect(useCallback(() => {
+    if (activeId && autoplayEnabled && !inParty) void refillRadio(true);
+  }, [activeId, autoplayEnabled, inParty]));
 
-  // Refresh on active-track change and periodically (Up Next fills in the
-  // background as recommendations resolve).
   useEffect(() => {
-    refresh();
-  }, [active?.id]);
-  useEffect(() => {
-    const timer = setInterval(refresh, 1500);
-    return () => clearInterval(timer);
-  }, []);
+    let live = true;
+    Promise.all([TrackPlayer.getQueue(), TrackPlayer.getActiveTrackIndex()]).then(([queue, index]) => {
+      if (live) setSnapshot({ queue, activeIndex: index ?? -1 });
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [active, revision]);
 
   const current = queue[activeIndex];
   const upNext = queue.slice(activeIndex + 1);
 
-  // Resolve the *current* index of the row that was actually tapped, rather
-  // than trusting either a stale position or a plain id search. The queue
-  // allows the same song more than once, so two rows can share an id — a
-  // plain `findIndex` by id always lands on the first occurrence, meaning
-  // tapping play/remove on a later duplicate silently acted on the earlier
-  // one instead. The position captured at render time disambiguates
-  // duplicates correctly as long as nothing else moved the queue out from
-  // under it in the meantime; falling back to an id search only covers that
-  // rarer edge case (e.g. a rapid-fire remove just above it shifted things).
-  const resolveTargetIndex = async (
-    expectedId: string | undefined,
-    renderedAbsoluteIndex: number,
-  ): Promise<number> => {
-    if (expectedId == null) {return -1;}
-    const q = await TrackPlayer.getQueue();
-    if (q[renderedAbsoluteIndex]?.id != null && String(q[renderedAbsoluteIndex].id) === expectedId) {
-      return renderedAbsoluteIndex;
-    }
-    return q.findIndex((t) => t.id === expectedId);
+  const withCurrentTargets = (items: RNTPTrack[], action: (indexes: number[]) => Promise<void>) => {
+    const session = currentQueueSession();
+    mutations.current = mutations.current.then(async () => {
+      if (session !== currentQueueSession() || useSyncRoom.getState().room) return;
+      const [currentQueue, index] = await Promise.all([TrackPlayer.getQueue(), TrackPlayer.getActiveTrackIndex()]);
+      if (session !== currentQueueSession()) return;
+      const targets = items.map((item) => currentQueue.findIndex((entry, i) =>
+        i > (index ?? -1) && (item.queueEntryId ? entry.queueEntryId === item.queueEntryId : entry.id === item.id),
+      ));
+      if (targets.some((target) => target < 0)) return;
+      await action(targets);
+      notifyQueueChanged();
+    }).catch(() => {
+      showToast("Couldn't update the queue");
+    });
   };
 
-  const renderItem = ({ item, getIndex, drag, isActive }: RenderItemParams<RNTPTrack>) => {
-    const renderedAbsoluteIndex = activeIndex + 1 + (getIndex() ?? -1);
+  const renderItem = ({ item, drag, isActive }: RenderItemParams<RNTPTrack>) => {
     return (
       <ScaleDecorator>
         <Row
           track={item}
-          onPress={async () => {
-            const idx = await resolveTargetIndex(
-              item.id != null ? String(item.id) : undefined,
-              renderedAbsoluteIndex,
-            );
-            if (idx === -1) {return;}
-            await TrackPlayer.skip(idx);
+          onPress={() => withCurrentTargets([item], async ([index]) => {
+            await TrackPlayer.skip(index);
             await TrackPlayer.play();
-          }}
-          onRemove={async () => {
-            const idx = await resolveTargetIndex(
-              item.id != null ? String(item.id) : undefined,
-              renderedAbsoluteIndex,
-            );
-            if (idx === -1) {return;}
-            await TrackPlayer.remove(idx);
-            await refresh();
-          }}
+          })}
+          onRemove={() => withCurrentTargets([item], ([index]) => TrackPlayer.remove(index))}
           onDrag={drag}
           isActive={isActive}
         />
@@ -169,12 +158,11 @@ export default function QueueScreen() {
         ) : (
           <DraggableFlatList
             data={upNext}
-            keyExtractor={(track, index) => `${track.id}-${index}`}
+            keyExtractor={(track, index) => track.queueEntryId ?? `${track.id}-${index}`}
             renderItem={renderItem}
-            onDragEnd={async ({ from, to }) => {
-              if (from === to) {return;}
-              await TrackPlayer.move(activeIndex + 1 + from, activeIndex + 1 + to);
-              await refresh();
+            onDragEnd={({ from, to }) => {
+              if (from === to || !upNext[from] || !upNext[to]) return;
+              void withCurrentTargets([upNext[from], upNext[to]], ([origin, target]) => TrackPlayer.move(origin, target));
             }}
             contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 + insets.bottom }}
             ListHeaderComponent={
@@ -194,6 +182,20 @@ export default function QueueScreen() {
                 )}
               </>
             }
+            ListFooterComponent={autoplayEnabled && !inParty && suggestions.length > 0 ? (
+              <View>
+                <Text className="mb-1 mt-6 px-3 text-xs font-semibold uppercase tracking-widest text-muted">
+                  Autoplay suggestions
+                </Text>
+                {suggestions.map((song) => (
+                  <Row
+                    key={trackId(song)}
+                    track={{ title: song.title, artist: formatArtistNames(song.artists), artwork: artworkUrl(song) }}
+                    onPress={() => playTrack(song).catch(() => showToast("Couldn't play this track"))}
+                  />
+                ))}
+              </View>
+            ) : undefined}
           />
         )}
       </View>

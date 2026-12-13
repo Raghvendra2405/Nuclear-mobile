@@ -15,6 +15,7 @@ export type Stream = {
 
 export type LocalFileInfo = {
   fileUri: string;
+  mediaSource?: ProviderRef;
   fileSize?: number;
   format?: string;
   bitrateKbps?: number;

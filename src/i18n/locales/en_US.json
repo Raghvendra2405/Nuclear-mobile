@@ -160,7 +160,17 @@
   "search": {
     "title": "Search",
     "query": "Query",
-    "placeholder": "Search",
+    "placeholder": "Search music",
+    "category": {
+      "tracks": "Songs",
+      "artists": "Artists",
+      "albums": "Albums",
+      "lyrics": "Lyrics"
+    },
+    "lyricsPlaceholder": "Enter a line you remember",
+    "clearQuery": "Clear search",
+    "removeRecentQuery": "Remove {{query}} from recent searches",
+    "retry": "Try again",
     "noResults": "No results found",
     "searching": "Searching...",
     "failedToLoad": "Failed to load results.",

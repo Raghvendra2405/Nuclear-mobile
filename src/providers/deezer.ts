@@ -39,7 +39,7 @@ type DeezerPlaylist = {
   picture_big?: string;
   picture_xl?: string;
   tracks?: { data?: DeezerTrack[]; next?: string };
-  error?: unknown;
+  error?: { code?: number };
 };
 type DeezerResponse<T> = { data?: T[]; error?: unknown; next?: string };
 
@@ -107,6 +107,7 @@ export const getTopPlaylists = async (limit = 20): Promise<PlaylistSummary[]> =>
   // persist as a false "no top playlists" for the full TTL).
   if (!res.ok) {throw new Error(`Deezer chart request failed: ${res.status}`);}
   const json = (await res.json()) as DeezerResponse<DeezerPlaylist>;
+  if (json.error || !json.data) throw new Error('Deezer chart response was unavailable');
   return (json.data ?? []).map((p) => ({
     id: String(p.id),
     name: p.title,
@@ -123,7 +124,10 @@ export const getPlaylist = async (id: string): Promise<PlaylistDetail | null> =>
   if (res.status === 404) {return null;}
   if (!res.ok) {throw new Error(`Deezer playlist request failed: ${res.status}`);}
   const json = (await res.json()) as DeezerPlaylist;
-  if (json.error) return null;
+  if (json.error) {
+    if (json.error.code === 800) return null;
+    throw new Error(`Deezer playlist request failed: ${json.error.code}`);
+  }
 
   // Deezer paginates a playlist's tracks — the initial response only embeds
   // the first page (25-100 items); follow `next` for the rest instead of
@@ -133,11 +137,13 @@ export const getPlaylist = async (id: string): Promise<PlaylistDetail | null> =>
   const MAX_PAGES = 20;
   for (let page = 0; next && page < MAX_PAGES; page++) {
     const pageRes = await fetchT(next);
-    if (!pageRes.ok) {break;}
+    if (!pageRes.ok) throw new Error(`Deezer playlist page failed: ${pageRes.status}`);
     const pageJson = (await pageRes.json()) as DeezerResponse<DeezerTrack>;
-    allTracks.push(...(pageJson.data ?? []));
+    if (pageJson.error || !pageJson.data) throw new Error('Deezer playlist page was unavailable');
+    allTracks.push(...pageJson.data);
     next = pageJson.next;
   }
+  if (next) throw new Error('Deezer playlist pagination did not complete');
 
   return {
     name: json.title,

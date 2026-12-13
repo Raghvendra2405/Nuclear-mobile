@@ -17,6 +17,7 @@ type Props = {
   onClose: () => void;
   onAddToQueue: () => void;
   onAddToPlaylist: () => void;
+  onRemoveFromPlaylist?: () => void;
   isFavorite: boolean;
   onToggleFavorite: () => void;
 };
@@ -30,6 +31,7 @@ export const TrackActionsSheet: FC<Props> = ({
   onClose,
   onAddToQueue,
   onAddToPlaylist,
+  onRemoveFromPlaylist,
   isFavorite,
   onToggleFavorite,
 }) => {
@@ -47,6 +49,13 @@ export const TrackActionsSheet: FC<Props> = ({
     { icon: 'add-circle-outline', label: 'Add to Queue', onPress: onAddToQueue },
     { icon: 'list-circle-outline', label: 'Add to Playlist', onPress: onAddToPlaylist },
   ];
+  if (onRemoveFromPlaylist) {
+    actions.push({
+      icon: 'remove-circle-outline',
+      label: 'Remove from this playlist',
+      onPress: onRemoveFromPlaylist,
+    });
+  }
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -60,6 +69,7 @@ export const TrackActionsSheet: FC<Props> = ({
           {actions.map((action) => (
             <Pressable
               key={action.label}
+              accessibilityRole="button"
               onPress={() => {
                 onClose();
                 action.onPress();

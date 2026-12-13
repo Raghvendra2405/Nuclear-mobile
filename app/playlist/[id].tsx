@@ -1,7 +1,7 @@
 import type { Track } from '@nuclearplayer/model';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import DraggableFlatList, {
   type RenderItemParams,
   ScaleDecorator,
@@ -9,7 +9,9 @@ import DraggableFlatList, {
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { CollectionPlaybackActions } from '../../src/components/CollectionPlaybackActions';
 import { EmptyState } from '../../src/components/EmptyState';
+import { PlaylistDownloadButton } from '../../src/components/PlaylistDownloadButton';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
 import { TrackRow } from '../../src/components/TrackRow';
 import { trackId } from '../../src/playback/mapTrack';
@@ -44,6 +46,8 @@ export default function PlaylistDetailScreen() {
         right={
           <Pressable
             hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Delete playlist"
             onPress={() => {
               removePlaylist(playlist.id);
               router.back();
@@ -61,15 +65,10 @@ export default function PlaylistDetailScreen() {
           onDragEnd={({ data }) => reorderTracks(playlist.id, data)}
           ListHeaderComponent={
             playlist.tracks.length > 0 ? (
-              <Pressable
-                onPress={() => playList(playlist.tracks, 0).catch(() => showToast("Couldn't play this playlist"))}
-                className="mb-3 flex-row items-center justify-center gap-2 rounded-2xl bg-primary py-3 active:opacity-80"
-              >
-                <Ionicons name="play" size={20} color={colors.background} />
-                <Text className="text-base font-semibold" style={{ color: colors.background }}>
-                  Play
-                </Text>
-              </Pressable>
+              <View className="mb-3 gap-2">
+                <CollectionPlaybackActions tracks={playlist.tracks} errorMessage="Couldn't play this playlist" />
+                <PlaylistDownloadButton tracks={playlist.tracks} />
+              </View>
             ) : undefined
           }
           renderItem={({ item, getIndex, drag, isActive }: RenderItemParams<Track>) => (
@@ -82,6 +81,10 @@ export default function PlaylistDetailScreen() {
                   <TrackRow
                     track={item}
                     index={getIndex() ?? 0}
+                    onRemoveFromPlaylist={() => {
+                      removeTrack(playlist.id, item);
+                      showToast('Removed from playlist');
+                    }}
                     onPress={() =>
                       playList(playlist.tracks, getIndex() ?? 0).catch(() =>
                         showToast("Couldn't play this track"),
@@ -90,13 +93,11 @@ export default function PlaylistDetailScreen() {
                   />
                 </View>
                 <Pressable
-                  hitSlop={10}
-                  onPress={() => removeTrack(playlist.id, item)}
-                  className="px-1"
+                  accessibilityRole="button"
+                  accessibilityLabel={`Reorder ${item.title}`}
+                  onLongPress={drag}
+                  className="h-11 w-9 items-center justify-center"
                 >
-                  <Ionicons name="close-circle-outline" size={20} color={colors.muted} />
-                </Pressable>
-                <Pressable hitSlop={10} onPressIn={drag} className="px-1">
                   <Ionicons name="reorder-three-outline" size={22} color={colors.muted} />
                 </Pressable>
               </View>

@@ -2,11 +2,12 @@ import { Ionicons } from '@expo/vector-icons';
 import type { Track } from '@nuclearplayer/model';
 import { formatArtistNames } from '@nuclearplayer/model';
 import { Image } from 'expo-image';
-import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useActiveTrack, useIsPlaying } from 'react-native-track-player';
+import { useShallow } from 'zustand/react/shallow';
 
 import { EmptyState } from '../../src/components/EmptyState';
 import { SectionHeader } from '../../src/components/SectionHeader';
@@ -22,16 +23,33 @@ import { greeting } from '../../src/format';
 import { usePlayback } from '../../src/playback/usePlayback';
 import { useCardSize } from '../../src/responsive';
 import { useRecentlyPlayed } from '../../src/stores/recentlyPlayed';
+import { showToast } from '../../src/stores/toast';
 import { colors } from '../../src/theme';
 
 const trackKey = (t: Track) => `${t.source.provider}:${t.source.id}`;
-const cardArt = (t: Track) => t.artwork?.items?.[t.artwork.items.length - 1]?.url;
+const cardArt = (t: Track) => {
+  const art = t.artwork?.items;
+  return art?.find((item) => (item.width ?? 0) >= 200)?.url ?? art?.at(-1)?.url;
+};
 
 // Module-level (not per-render state) so it survives remounts and is shared
 // across every mount of this screen — a plain per-render timestamp would
 // reset on each mount and not actually bound anything.
 let lastRecommendationFetchAt = 0;
 const RECOMMENDATION_THROTTLE_MS = 2 * 60_000;
+
+function recommendationSeeds(tracks: Track[]): Track[] {
+  const artists = new Set<string>();
+  const seeds: Track[] = [];
+  for (const track of tracks) {
+    const artist = track.artists[0]?.name.trim().toLowerCase();
+    if (!artist || artists.has(artist)) continue;
+    artists.add(artist);
+    seeds.push(track);
+    if (seeds.length === 2) break;
+  }
+  return seeds;
+}
 
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
@@ -43,12 +61,13 @@ export default function HomeScreen() {
   const recent = useRecentlyPlayed((s) => s.tracks);
   const [sections, setSections] = useState<DashboardSection[]>([]);
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
-  const [recommended, setRecommended] = useState<Track[]>([]);
+  const [recommendations, setRecommended] = useState<Track[]>([]);
   const [loading, setLoading] = useState(true);
+  const playFrom = (track: Track, tracks: Track[]) =>
+    playTrack(track, tracks).catch(() => showToast("Couldn't play this track"));
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     let cancelled = false;
-    setLoading(true);
     getDashboard()
       .then((s) => !cancelled && setSections(s))
       .catch(() => {})
@@ -59,43 +78,19 @@ export default function HomeScreen() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, []));
 
-  // "You might like" — blended from several recent plays, not just the
-  // latest, so switching songs doesn't wipe out the whole list. Deduped by
-  // artist (back-to-back plays from the same artist would otherwise spend
-  // multiple requests recommending around it) and interleaved so one seed's
-  // results don't dominate the front of the list.
-  const RECOMMENDATION_SEED_COUNT = 5;
-  const seeds = recent.slice(0, RECOMMENDATION_SEED_COUNT);
-  const seedsKey = seeds.map(trackKey).join(',');
-  // Expo Router tab screens stay mounted when you switch tabs — without a
-  // bound here, every track change while radio/autoplay is running re-fires
-  // this blend (up to 5 Last.fm + iTunes-enrichment calls), even while
-  // you're not looking at the dashboard, and rapid-fire track changes would
-  // queue up a fetch per change. Throttled to at most once per window,
-  // always eventually resolving for whichever seed set is current when the
-  // window clears rather than silently dropping the latest one.
-  useEffect(() => {
-    if (seeds.length === 0) {
-      setRecommended([]);
-      return;
-    }
+  const seeds = useRecentlyPlayed(useShallow((state) => recommendationSeeds(state.tracks)));
+  const recommended = seeds.length ? recommendations : [];
+  useFocusEffect(useCallback(() => {
+    if (!seeds.length) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const run = () => {
       lastRecommendationFetchAt = Date.now();
-      const seenArtists = new Set<string>();
-      const uniqueSeeds = seeds.filter((t) => {
-        const artist = (t.artists[0]?.name ?? '').toLowerCase();
-        if (!artist || seenArtists.has(artist)) {return false;}
-        seenArtists.add(artist);
-        return true;
-      });
-
       Promise.all(
-        uniqueSeeds.map((t) => getRecommendations(t.artists[0]?.name ?? '', t.title).catch(() => [])),
+        seeds.map((t) => getRecommendations(t.artists[0]?.name ?? '', t.title).catch(() => [])),
       ).then((results) => {
         if (cancelled) {return;}
         const seen = new Set<string>();
@@ -126,8 +121,7 @@ export default function HomeScreen() {
       cancelled = true;
       if (timer) {clearTimeout(timer);}
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seedsKey]);
+  }, [seeds]));
 
   return (
     <ScrollView
@@ -227,7 +221,7 @@ export default function HomeScreen() {
             {section.tracks.map((track) => (
               <Pressable
                 key={trackKey(track)}
-                onPress={() => playTrack(track, section.tracks)}
+                onPress={() => playFrom(track, section.tracks)}
                 className="active:opacity-80"
                 style={{ width: cardSize }}
               >
@@ -273,7 +267,7 @@ export default function HomeScreen() {
             {recommended.map((track) => (
               <Pressable
                 key={trackKey(track)}
-                onPress={() => playTrack(track, recommended)}
+                onPress={() => playFrom(track, recommended)}
                 className="active:opacity-80"
                 style={{ width: cardSize }}
               >
@@ -357,7 +351,7 @@ export default function HomeScreen() {
               key={`${track.source.provider}:${track.source.id}`}
               track={track}
               index={index}
-              onPress={() => playTrack(track, recent)}
+              onPress={() => playFrom(track, recent)}
             />
           ))
         ) : (

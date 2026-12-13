@@ -16,7 +16,7 @@ export function ToastHost() {
   const token = useToast((s) => s.token);
   const insets = useSafeAreaInsets();
   const [opacity] = useState(() => new Animated.Value(0));
-  const [visibleMessage, setVisibleMessage] = useState<string | null>(null);
+  const [expired, setExpired] = useState(0);
 
   useEffect(() => {
     if (!message) {return;}
@@ -26,18 +26,19 @@ export function ToastHost() {
       return;
     }
 
-    setVisibleMessage(message);
     Animated.timing(opacity, { toValue: 1, duration: FADE_MS, useNativeDriver: true }).start();
     const timer = setTimeout(() => {
-      Animated.timing(opacity, { toValue: 0, duration: FADE_MS, useNativeDriver: true }).start(
-        () => setVisibleMessage(null),
-      );
+      Animated.timing(opacity, { toValue: 0, duration: FADE_MS, useNativeDriver: true }).start(({ finished }) => {
+        if (finished) setExpired(token);
+      });
     }, DURATION_MS);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+    return () => {
+      clearTimeout(timer);
+      opacity.stopAnimation();
+    };
+  }, [message, opacity, token]);
 
-  if (Platform.OS === 'android' || !visibleMessage) {return null;}
+  if (Platform.OS === 'android' || !message || expired === token) {return null;}
 
   return (
     <Animated.View
@@ -45,7 +46,7 @@ export function ToastHost() {
       style={[styles.container, { bottom: insets.bottom + 24, opacity }]}
     >
       <Text style={styles.text} numberOfLines={2}>
-        {visibleMessage}
+        {message}
       </Text>
     </Animated.View>
   );

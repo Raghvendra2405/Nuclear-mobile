@@ -3,6 +3,8 @@ import type { Track as RNTPTrack } from 'react-native-track-player';
 
 import { streamProxyUrl } from '../data/backend';
 
+let queueEntrySequence = 0;
+
 // A stable id for an RNTP queue entry, derived from the model's ProviderRef.
 export const trackId = (track: Track): string =>
   `${track.source.provider}:${track.source.id}`;
@@ -32,6 +34,7 @@ export const toRNTPTrack = (track: Track): RNTPTrack | null => {
   }
   return {
     id: trackId(track),
+    queueEntryId: String(++queueEntrySequence),
     url: streamProxyUrl(url),
     title: track.title,
     artist: formatArtistNames(track.artists),

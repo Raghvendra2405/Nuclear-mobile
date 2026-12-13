@@ -19,18 +19,19 @@ type TrackRowProps = {
   track: Track;
   index: number;
   onPress?: () => void;
+  onRemoveFromPlaylist?: () => void;
   // Show a spinner (e.g. while resolving a stream) instead of the duration/menu.
   loading?: boolean;
 };
 
-export const TrackRow: FC<TrackRowProps> = ({ track, index, onPress, loading }) => {
+export const TrackRow: FC<TrackRowProps> = ({ track, onPress, onRemoveFromPlaylist, loading }) => {
   const art = thumbUrl(track);
   const router = useRouter();
   const { addToQueue } = usePlayback();
   const [menuOpen, setMenuOpen] = useState(false);
-  const favorites = useFavorites((s) => s.tracks);
+  const id = trackId(track);
+  const isFav = useFavorites((s) => s.tracks.some((t) => trackId(t) === id));
   const toggleFavorite = useFavorites((s) => s.toggle);
-  const isFav = favorites.some((t) => trackId(t) === trackId(track));
 
   const handleAddToQueue = () => {
     addToQueue(track)
@@ -44,50 +45,61 @@ export const TrackRow: FC<TrackRowProps> = ({ track, index, onPress, loading }) 
   };
 
   return (
-  <Pressable
-    onPress={onPress}
-    className="flex-row items-center gap-4 rounded-2xl px-3 py-3 active:bg-surfaceElevated"
-  >
-    <View className="h-12 w-12 items-center justify-center overflow-hidden rounded-xl bg-surfaceElevated">
-      {art ? (
-        <Image
-          source={{ uri: art }}
-          style={{ width: 48, height: 48 }}
-          cachePolicy="memory-disk"
-          recyclingKey={art}
-        />
+    <View className="flex-row items-center gap-1 pr-3">
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        className="flex-1 flex-row items-center gap-3 rounded-2xl py-3 pl-3 active:bg-surfaceElevated"
+      >
+        <View className="h-12 w-12 items-center justify-center overflow-hidden rounded-xl bg-surfaceElevated">
+          {art ? (
+            <Image
+              source={{ uri: art }}
+              style={{ width: 48, height: 48 }}
+              cachePolicy="memory-disk"
+              recyclingKey={art}
+            />
+          ) : (
+            <Ionicons name="musical-note" size={20} color={colors.muted} />
+          )}
+        </View>
+        <View className="flex-1">
+          <Text className="text-base font-semibold text-foreground" numberOfLines={1}>
+            {track.title}
+          </Text>
+          <Text className="text-sm text-muted" numberOfLines={1}>
+            {formatArtistNames(track.artists)}
+          </Text>
+        </View>
+        {!loading && <Text className="text-sm text-muted">{formatDuration(track.durationMs)}</Text>}
+      </Pressable>
+      {loading ? (
+        <ActivityIndicator size="small" color={colors.primary} />
       ) : (
-        <Ionicons name="musical-note" size={20} color={colors.muted} />
+        <>
+          <Pressable
+            className="h-11 w-9 items-center justify-center"
+            accessibilityRole="button"
+            accessibilityLabel={`More actions for ${track.title}`}
+            onPress={() => setMenuOpen(true)}
+          >
+            <Ionicons name="ellipsis-vertical" size={18} color={colors.muted} />
+          </Pressable>
+          <DownloadButton track={track} size={20} />
+        </>
+      )}
+      {menuOpen && (
+        <TrackActionsSheet
+          visible
+          track={track}
+          onClose={() => setMenuOpen(false)}
+          onAddToQueue={handleAddToQueue}
+          onAddToPlaylist={handleAddToPlaylist}
+          onRemoveFromPlaylist={onRemoveFromPlaylist}
+          isFavorite={isFav}
+          onToggleFavorite={() => toggleFavorite(track)}
+        />
       )}
     </View>
-    <View className="flex-1">
-      <Text className="text-base font-semibold text-foreground" numberOfLines={1}>
-        {track.title}
-      </Text>
-      <Text className="text-sm text-muted" numberOfLines={1}>
-        {formatArtistNames(track.artists)}
-      </Text>
-    </View>
-    {loading ? (
-      <ActivityIndicator size="small" color={colors.primary} />
-    ) : (
-      <>
-        <Text className="text-sm text-muted">{formatDuration(track.durationMs)}</Text>
-        <Pressable hitSlop={10} onPress={() => setMenuOpen(true)}>
-          <Ionicons name="ellipsis-vertical" size={18} color={colors.muted} />
-        </Pressable>
-        <DownloadButton track={track} size={20} />
-      </>
-    )}
-    <TrackActionsSheet
-      visible={menuOpen}
-      track={track}
-      onClose={() => setMenuOpen(false)}
-      onAddToQueue={handleAddToQueue}
-      onAddToPlaylist={handleAddToPlaylist}
-      isFavorite={isFav}
-      onToggleFavorite={() => toggleFavorite(track)}
-    />
-  </Pressable>
   );
 };

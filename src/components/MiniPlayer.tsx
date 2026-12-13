@@ -20,14 +20,13 @@ export const MiniPlayer: FC = () => {
   const { togglePlay, next } = usePlayback();
   const { track: npTrack, loading } = useNowPlaying();
 
-  // Show once a track is actually playing, or optimistically while it resolves.
-  if (!active && !(loading && npTrack)) {
+  if (!active && !loading) {
     return null;
   }
 
-  const title = active?.title ?? npTrack?.title ?? 'Unknown title';
+  const title = active?.title ?? 'Loading track…';
   const artist = active?.artist ?? npTrack?.artists?.[0]?.name ?? 'Unknown artist';
-  const artworkUri = active?.artwork ?? (npTrack ? thumbUrl(npTrack) : undefined);
+  const artworkUri = active?.artwork ?? (active && npTrack ? thumbUrl(npTrack) : undefined);
 
   return (
     <Pressable
@@ -51,9 +50,7 @@ export const MiniPlayer: FC = () => {
         <Text className="text-sm font-semibold text-foreground" numberOfLines={1}>
           {title}
         </Text>
-        <Text className="text-xs text-muted" numberOfLines={1}>
-          {loading && !active ? 'Loading…' : artist}
-        </Text>
+        {active && <Text className="text-xs text-muted" numberOfLines={1}>{artist}</Text>}
       </View>
 
       {loading && !active ? (

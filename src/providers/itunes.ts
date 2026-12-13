@@ -27,16 +27,18 @@ const COUNTRY = (process.env.EXPO_PUBLIC_NUCLEAR_COUNTRY ?? 'in').toLowerCase();
 let itunesDownUntil = 0;
 const ITUNES_TIMEOUT_MS = 4000;
 
-const itunesGet = async (url: string): Promise<Response> => {
+const itunesGet = async (url: string, retries = 1): Promise<Response> => {
   if (Date.now() < itunesDownUntil) {throw new Error('iTunes circuit open');}
+  let res: Response;
   try {
-    const res = await fetchT(url, {}, ITUNES_TIMEOUT_MS);
-    if (!res.ok) {throw new Error(`iTunes ${res.status}`);}
-    return res;
+    res = await fetchT(url, {}, ITUNES_TIMEOUT_MS, retries);
   } catch (err) {
     itunesDownUntil = Date.now() + 30_000;
     throw err;
   }
+  if (res.status === 429 || res.status >= 500) itunesDownUntil = Date.now() + 30_000;
+  if (!res.ok) throw new Error(`iTunes ${res.status}`);
+  return res;
 };
 
 type ItunesResult = {
@@ -118,7 +120,8 @@ const itunesSearch = async (
   limit: number,
 ): Promise<ItunesResult[]> => {
   const url = `${ITUNES_API}?term=${encodeURIComponent(query)}&entity=${entity}&limit=${limit}&country=${COUNTRY}`;
-  const res = await itunesGet(url);
+  // Search has a catalog fallback. Move on after the first transport failure.
+  const res = await itunesGet(url, 0);
   const json = (await res.json()) as ItunesResponse;
   return json.results ?? [];
 };
@@ -227,17 +230,11 @@ type RssEntry = {
 };
 
 const legacyRss = async (country: string, kind: string, limit: number): Promise<RssEntry[]> => {
-  if (Date.now() < itunesDownUntil) {return [];}
   const url = `https://itunes.apple.com/${country}/rss/${kind}/limit=${limit}/json`;
-  try {
-    const res = await fetchT(url, {}, ITUNES_TIMEOUT_MS);
-    if (!res.ok) {return [];}
-    const json = (await res.json()) as { feed?: { entry?: RssEntry[] } };
-    return json.feed?.entry ?? [];
-  } catch {
-    itunesDownUntil = Date.now() + 30_000;
-    return [];
-  }
+  const res = await itunesGet(url, 0);
+  const json = (await res.json()) as { feed?: { entry?: RssEntry[] } };
+  if (!json.feed?.entry?.length) throw new Error('iTunes chart response was empty');
+  return json.feed.entry;
 };
 
 const rssToTrack = (e: RssEntry): Track => {
@@ -263,37 +260,4 @@ export const getDashboard = async (country = COUNTRY, limit = 25): Promise<Dashb
 export const getDiscovery = async (artistName: string, limit = 20): Promise<Track[]> => {
   const rows = await itunesSearch(artistName, 'song', limit);
   return rows.map(toTrack);
-};
-
-const includesCI = (haystack: string, needle: string): boolean =>
-  !!needle && haystack.toLowerCase().includes(needle.toLowerCase());
-
-// Loosely checks the returned iTunes artist against the one we asked for —
-// handles combined/featured-artist strings like "Seedhe Maut, Hisab" by
-// matching on any comma/&-separated segment, either direction.
-const artistRoughlyMatches = (returned: string, requested: string): boolean => {
-  const segments = requested.split(/[,&]/).map((s) => s.trim()).filter(Boolean);
-  return segments.some((s) => includesCI(returned, s) || includesCI(s, returned));
-};
-
-// Best-effort cover-art lookup for a track known only by name (Last.fm recs).
-// iTunes' search can return an unrelated top hit when the real track isn't in
-// its catalog (common for independent/regional artists) — only trust the
-// artwork if the returned artist roughly matches, otherwise show none rather
-// than a confidently wrong photo.
-export const lookupArtwork = async (
-  title: string,
-  artistName: string,
-): Promise<ArtworkSet | undefined> => {
-  try {
-    const term = [artistName, title].filter(Boolean).join(' ').trim();
-    if (!term) {return undefined;}
-    const rows = await itunesSearch(term, 'song', 5);
-    const match = artistName
-      ? rows.find((r) => artistRoughlyMatches(r.artistName ?? '', artistName))
-      : rows[0];
-    return artwork(match?.artworkUrl100, 'cover');
-  } catch {
-    return undefined;
-  }
 };

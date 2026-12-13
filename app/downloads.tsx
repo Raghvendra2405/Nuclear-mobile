@@ -5,11 +5,15 @@ import { Image } from 'expo-image';
 import { Alert, FlatList, Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { CollectionPlaybackActions } from '../src/components/CollectionPlaybackActions';
 import { EmptyState } from '../src/components/EmptyState';
+import { DownloadButton } from '../src/components/DownloadButton';
 import { ScreenHeader } from '../src/components/ScreenHeader';
+import { playableLocalFile } from '../src/data/rank';
 import { trackId } from '../src/playback/mapTrack';
 import { usePlayback } from '../src/playback/usePlayback';
 import { downloadedTracks, useDownloads } from '../src/stores/downloads';
+import { showToast } from '../src/stores/toast';
 import { colors } from '../src/theme';
 
 const artOf = (t: Track) => t.artwork?.items?.[0]?.url;
@@ -20,6 +24,7 @@ export default function DownloadsScreen() {
   const items = useDownloads((s) => s.items);
   const remove = useDownloads((s) => s.remove);
   const tracks = downloadedTracks(items);
+  const offlineTracks = tracks.filter((track) => playableLocalFile(track)?.fileUri);
 
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -93,13 +98,19 @@ export default function DownloadsScreen() {
       <FlatList
         data={tracks}
         keyExtractor={(t) => trackId(t)}
+        ListHeaderComponent={!selecting && offlineTracks.length > 0 ? (
+          <View className="mb-3">
+            <CollectionPlaybackActions tracks={offlineTracks} playLabel="Play all" errorMessage="Couldn't play your downloads" />
+          </View>
+        ) : undefined}
         contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 + insets.bottom, flexGrow: 1 }}
         renderItem={({ item }) => {
           const id = trackId(item);
           const isSelected = selected.has(id);
           return (
             <Pressable
-              onPress={() => (selecting ? toggle(id) : playTrack(item, tracks))}
+              onPress={() => selecting ? toggle(id) :
+                playTrack(item, tracks).catch(() => showToast("Couldn't play this track"))}
               onLongPress={() => {
                 if (!selecting) {
                   setSelecting(true);
@@ -134,7 +145,11 @@ export default function DownloadsScreen() {
                 <Text className="text-sm text-muted" numberOfLines={1}>
                   {formatArtistNames(item.artists)}
                 </Text>
+                {!playableLocalFile(item) && (
+                  <Text className="text-xs text-muted">Download again for offline playback</Text>
+                )}
               </View>
+              {!selecting && !playableLocalFile(item) && <DownloadButton track={item} size={20} />}
               {!selecting && (
                 <Pressable hitSlop={10} onPress={() => confirmDeleteOne(item)}>
                   <Ionicons name="trash-outline" size={20} color={colors.muted} />

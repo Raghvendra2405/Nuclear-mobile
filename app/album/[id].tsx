@@ -1,12 +1,12 @@
-import { Ionicons } from '@expo/vector-icons';
 import type { ArtworkSet } from '@nuclearplayer/model';
 import { formatArtistNames } from '@nuclearplayer/model';
 import { useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Image } from 'expo-image';
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { CollectionPlaybackActions } from '../../src/components/CollectionPlaybackActions';
 import { EmptyState } from '../../src/components/EmptyState';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
 import { TrackRow } from '../../src/components/TrackRow';
@@ -23,22 +23,20 @@ export default function AlbumScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const insets = useSafeAreaInsets();
   const heroSize = useHeroArtSize();
-  const { playTrack, playList } = usePlayback();
-  const [album, setAlbum] = useState<AlbumDetails | null>(null);
-  const [status, setStatus] = useState<'loading' | 'error' | 'done'>('loading');
+  const { playTrack } = usePlayback();
+  const [response, setResponse] = useState<{ id: string; data: AlbumDetails | null }>();
+  const current = response?.id === id ? response : undefined;
+  const album = current?.data;
+  const status = !current ? 'loading' : album ? 'done' : 'error';
 
   useEffect(() => {
     let cancelled = false;
-    setStatus('loading');
     getAlbum(id)
-      .then((a) => {
-        if (!cancelled) {
-          setAlbum(a);
-          setStatus('done');
-        }
+      .then((data) => {
+        if (!cancelled) setResponse({ id, data });
       })
       .catch(() => {
-        if (!cancelled) setStatus('error');
+        if (!cancelled) setResponse({ id, data: null });
       });
     return () => {
       cancelled = true;
@@ -88,13 +86,9 @@ export default function AlbumScreen() {
               {year ? ` · ${year}` : ''}
             </Text>
             {tracks.length > 0 && (
-              <Pressable
-                onPress={() => playList(tracks).catch(() => showToast("Couldn't play this album"))}
-                className="mt-4 flex-row items-center gap-2 rounded-full bg-primary px-6 py-3 active:opacity-80"
-              >
-                <Ionicons name="play" size={18} color={colors.foreground} />
-                <Text className="text-base font-bold text-foreground">Play</Text>
-              </Pressable>
+              <View className="mt-4 self-stretch">
+                <CollectionPlaybackActions tracks={tracks} errorMessage="Couldn't play this album" />
+              </View>
             )}
           </View>
 
@@ -104,7 +98,7 @@ export default function AlbumScreen() {
                 key={`${track.source.provider}:${track.source.id}`}
                 track={track}
                 index={i}
-                onPress={() => playTrack(track, tracks)}
+                onPress={() => playTrack(track, tracks).catch(() => showToast("Couldn't play this track"))}
               />
             ))}
           </View>

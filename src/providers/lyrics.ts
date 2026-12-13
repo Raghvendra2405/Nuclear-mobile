@@ -50,7 +50,7 @@ export const getLyrics = async (
   let reachedServer = false;
   try {
     const q = qs({ track_name: title, artist_name: artist, duration: durationSec ? Math.round(durationSec) : undefined });
-    const res = await fetchT(`${API}/get?${q}`, { headers });
+    const res = await fetchT(`${API}/get?${q}`, { headers }, 6000, 0);
     if (res.ok) {
       reachedServer = true;
       result = (await res.json()) as LrclibResult;
@@ -62,7 +62,7 @@ export const getLyrics = async (
   if (!hasLyrics(result)) {
     try {
       const q = qs({ track_name: title, artist_name: artist });
-      const res = await fetchT(`${API}/search?${q}`, { headers });
+      const res = await fetchT(`${API}/search?${q}`, { headers }, 6000, 0);
       if (res.ok) {
         reachedServer = true;
         const arr = (await res.json()) as LrclibResult[];

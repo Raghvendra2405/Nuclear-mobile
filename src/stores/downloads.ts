@@ -3,7 +3,8 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
-import { resolveStreamCandidate, streamProxyUrl } from '../data/backend';
+import { refreshStreamCandidate, resolveStreamCandidate, streamProxyUrl } from '../data/backend';
+import { playableLocalFile } from '../data/rank';
 import { trackId } from '../playback/mapTrack';
 import { useFavorites } from './favorites';
 import { DOWNLOADS_DIR, ensureDir, fileStorage } from './persist';
@@ -35,7 +36,7 @@ function stripLocalFile(id: string): void {
   }));
 }
 
-export type DownloadStatus = 'downloading' | 'done' | 'failed';
+export type DownloadStatus = 'queued' | 'downloading' | 'done' | 'failed';
 
 export type DownloadItem = {
   track: Track; // metadata; carries localFile.fileUri once done
@@ -45,91 +46,131 @@ export type DownloadItem = {
 
 type DownloadsState = {
   items: Record<string, DownloadItem>;
-  download: (track: Track) => Promise<void>;
+  download: (track: Track) => Promise<boolean>;
   remove: (track: Track) => Promise<void>;
+  clear: () => void;
 };
 
 const safeExt = (container?: string): string =>
   container && /^[a-z0-9]{2,5}$/i.test(container) ? container.toLowerCase() : 'm4a';
+
+export function isDownloaded(item?: DownloadItem): boolean {
+  return item?.status === 'done' && Boolean(playableLocalFile(item.track)?.fileUri);
+}
+
+const transfers = new Map<string, Promise<boolean>>();
+const removals = new Map<string, Promise<void>>();
+let transferTail = Promise.resolve();
+let fileSequence = 0;
 
 export const useDownloads = create<DownloadsState>()(
   persist(
     (set, get) => ({
       items: {},
 
-      download: async (track) => {
+      download: (track) => {
         const id = trackId(track);
-        const existing = get().items[id];
-        if (existing && existing.status !== 'failed') {return;} // already downloading/done
+        const removing = removals.get(id);
+        if (removing) return removing.then(() => get().download(track));
+        const pending = transfers.get(id);
+        if (pending) return pending;
+        const previous = get().items[id];
+        if (isDownloaded(previous)) return Promise.resolve(true);
 
-        set((s) => ({
-          items: { ...s.items, [id]: { track, status: 'downloading', progress: 0 } },
-        }));
+        const meta = { ...track, streamCandidates: undefined, localFile: previous?.track.localFile };
+        const queued: DownloadItem = { track: meta, status: 'queued', progress: 0 };
+        const put = (item: DownloadItem) => set((s) => ({ items: { ...s.items, [id]: item } }));
 
-        let dest: string | undefined;
-        try {
-          const candidate = await resolveStreamCandidate(track);
-          const url = candidate.stream?.url;
-          if (!url) {throw new Error('No stream to download');}
+        // A playlist can enqueue all its tracks at once. Only one transfer
+        // runs at a time, and overlapping requests share the same result.
+        const task = transferTail.then(async () => {
+          if (get().items[id] !== queued) return false;
+          const active: DownloadItem = { ...queued, status: 'downloading' };
+          put(active);
+          let dest: string | undefined;
+          try {
+            let candidate = await resolveStreamCandidate(track);
+            if (get().items[id] !== active) return false;
+            await ensureDir(DOWNLOADS_DIR);
+            if (get().items[id] !== active) return false;
 
-          await ensureDir(DOWNLOADS_DIR);
-          const ext = safeExt(candidate.stream?.container);
-          dest = `${DOWNLOADS_DIR}${encodeURIComponent(id)}.${ext}`;
-          const result = await FileSystem.downloadAsync(streamProxyUrl(url), dest);
+            const transfer = async () => {
+              const stream = candidate.stream;
+              if (!stream?.url) throw new Error('No stream to download');
+              const ext = safeExt(stream.container);
+              dest = `${DOWNLOADS_DIR}${encodeURIComponent(id)}-${Date.now()}-${++fileSequence}.${ext}`;
+              return FileSystem.downloadAsync(streamProxyUrl(stream.url), dest);
+            };
+            let result = await transfer();
+            if ((result.status === 403 || result.status === 410) && get().items[id] === active) {
+              if (dest) await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
+              const refreshed = await refreshStreamCandidate(track);
+              if (get().items[id] !== active) return false;
+              candidate = refreshed.streamCandidates?.[0] ?? candidate;
+              result = await transfer();
+            }
+            if (result.status < 200 || result.status >= 300 || get().items[id] !== active) {
+              throw new Error('Download did not complete');
+            }
 
-          // downloadAsync() writes the response body to disk and resolves
-          // regardless of HTTP status — an error response (expired/blocked
-          // CDN URL, 403, etc.) gets written and "succeeds" exactly like a
-          // real file unless the status is checked explicitly.
-          if (result.status < 200 || result.status >= 300) {
-            await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
-            throw new Error(`Download failed with status ${result.status}`);
+            put({
+              track: {
+                ...meta,
+                durationMs: track.durationMs ?? candidate.durationMs,
+                localFile: { fileUri: result.uri, mediaSource: candidate.source },
+              },
+              status: 'done',
+              progress: 1,
+            });
+            if (meta.localFile?.fileUri) {
+              await FileSystem.deleteAsync(meta.localFile.fileUri, { idempotent: true }).catch(() => {});
+            }
+            return true;
+          } catch {
+            if (dest) await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
+            if (get().items[id] === active) {
+              put(previous?.status === 'done' ? previous : { ...queued, status: 'failed' });
+            }
+            return false;
           }
-
-          const meta: Track = {
-            ...track,
-            durationMs: track.durationMs ?? candidate.durationMs,
-            localFile: { fileUri: result.uri },
-          };
-          delete meta.streamCandidates;
-
-          set((s) => ({
-            items: { ...s.items, [id]: { track: meta, status: 'done', progress: 1 } },
-          }));
-        } catch {
-          // Clean up whatever partial/error-body file was left behind —
-          // otherwise a failed download (network drop mid-transfer, the bad
-          // status case above) leaks disk space forever even though the
-          // item is never retried.
-          if (dest) {
-            await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
-          }
-          set((s) => ({
-            items: {
-              ...s.items,
-              [id]: { track, status: 'failed', progress: 0 },
-            },
-          }));
-        }
+        }).finally(() => {
+          if (transfers.get(id) === task) transfers.delete(id);
+        });
+        transfers.set(id, task);
+        transferTail = task.then(() => {}, () => {});
+        put(queued);
+        return task;
       },
 
       remove: async (track) => {
         const id = trackId(track);
-        const item = get().items[id];
-        const uri = item?.track.localFile?.fileUri;
-        if (uri) {
-          try {
-            await FileSystem.deleteAsync(uri, { idempotent: true });
-          } catch {
-            // ignore
+        const removing = removals.get(id);
+        if (removing) return removing;
+        const pending = transfers.get(id);
+        const task = Promise.resolve(pending).then(async () => {
+          if (removals.get(id) !== task) return;
+          const item = get().items[id];
+          if (item?.track.localFile?.fileUri) {
+            await FileSystem.deleteAsync(item.track.localFile.fileUri, { idempotent: true }).catch(() => {});
           }
+          if (get().items[id] !== item) return;
           stripLocalFile(id);
-        }
-        set((s) => {
-          const next = { ...s.items };
-          delete next[id];
-          return { items: next };
+          set((s) => {
+            const next = { ...s.items };
+            delete next[id];
+            return { items: next };
+          });
+        }).finally(() => {
+          if (removals.get(id) === task) removals.delete(id);
         });
+        removals.set(id, task);
+        return task;
+      },
+
+      clear: () => {
+        transfers.clear();
+        removals.clear();
+        set({ items: {} });
       },
     }),
     {
@@ -138,7 +179,9 @@ export const useDownloads = create<DownloadsState>()(
       // Only completed downloads survive a restart; drop interrupted ones.
       partialize: (state) => ({
         items: Object.fromEntries(
-          Object.entries(state.items).filter(([, v]) => v.status === 'done'),
+          Object.entries(state.items).flatMap(([id, item]) => item.track.localFile
+            ? [[id, { ...item, status: 'done', progress: 1 }]]
+            : []),
         ),
       }),
     },

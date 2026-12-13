@@ -1,6 +1,8 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import TrackPlayer from 'react-native-track-player';
 
+import { beginQueueSession, notifyQueueChanged } from '../playback/queueRegistry';
+import { invalidatePlayRequests } from '../playback/usePlayback';
 import { useDownloads } from './downloads';
 import { useFavorites } from './favorites';
 import { useNowPlaying } from './nowPlaying';
@@ -16,7 +18,10 @@ import { useSearchHistory } from './searchHistory';
 // logout. Called once on every logout so each sign-in starts from a clean
 // slate.
 export async function clearLocalLibrary(): Promise<void> {
+  invalidatePlayRequests();
+  beginQueueSession(false);
   await TrackPlayer.reset().catch(() => {});
+  notifyQueueChanged();
   useNowPlaying.getState().set(null);
   useNowPlaying.getState().setLoading(false);
 
@@ -24,7 +29,7 @@ export async function clearLocalLibrary(): Promise<void> {
   useFavorites.setState({ tracks: [] });
   usePlaylists.setState({ playlists: [] });
   useSearchHistory.getState().clear();
-  useDownloads.setState({ items: {} });
+  useDownloads.getState().clear();
 
   // The stores above only hold metadata/pointers — the downloaded audio
   // files themselves live on disk under DOWNLOADS_DIR and need deleting

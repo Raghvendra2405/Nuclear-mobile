@@ -32,7 +32,7 @@ export default function FavoriteArtistsScreen() {
         renderItem={({ item }) => (
           <Pressable
             onPress={() =>
-              router.push({ pathname: '/(tabs)/search', params: { q: item.name } })
+              router.push({ pathname: '/(tabs)/search', params: { q: item.name, category: 'artists' } })
             }
             className="flex-row items-center gap-4 rounded-2xl px-3 py-3 active:bg-surfaceElevated"
           >

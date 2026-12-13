@@ -2,10 +2,12 @@ import { useTranslation } from 'react-i18next';
 import { FlatList, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { CollectionPlaybackActions } from '../../src/components/CollectionPlaybackActions';
 import { EmptyState } from '../../src/components/EmptyState';
 import { TrackRow } from '../../src/components/TrackRow';
 import { usePlayback } from '../../src/playback/usePlayback';
 import { useFavorites } from '../../src/stores/favorites';
+import { showToast } from '../../src/stores/toast';
 
 export default function LibraryScreen() {
   const insets = useSafeAreaInsets();
@@ -25,15 +27,16 @@ export default function LibraryScreen() {
           flexGrow: 1,
         }}
         ListHeaderComponent={
-          <Text className="mb-3 text-3xl font-bold text-foreground">
-            {t('favoriteTracks')}
-          </Text>
+          <View className="mb-3 gap-3">
+            <Text className="text-3xl font-bold text-foreground">{t('favoriteTracks')}</Text>
+            <CollectionPlaybackActions tracks={favorites} playLabel="Play all" errorMessage="Couldn't play your favorites" />
+          </View>
         }
         renderItem={({ item, index }) => (
           <TrackRow
             track={item}
             index={index}
-            onPress={() => playTrack(item, favorites)}
+            onPress={() => playTrack(item, favorites).catch(() => showToast("Couldn't play this track"))}
           />
         )}
         ListEmptyComponent={

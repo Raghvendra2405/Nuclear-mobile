@@ -13,6 +13,7 @@ import * as SQLite from 'expo-sqlite';
 import type { ExtractedFormat, FlatCandidate } from './ytExtractor';
 
 const STREAM_TTL_MS = 5 * 60 * 60 * 1000; // 5h — safely under the ~6h CDN URL lifetime.
+const EXPIRY_MARGIN_MS = 60_000;
 
 // This runs at module-import time — reachable from index.js's very first
 // static import, before Expo Router (or even AppRegistry) has done anything.
@@ -20,10 +21,12 @@ const STREAM_TTL_MS = 5 * 60 * 60 * 1000; // 5h — safely under the ~6h CDN URL
 // would otherwise crash the whole bundle before even the sign-in screen can
 // render. Falling back to `db = null` degrades to "always re-resolve, never
 // cache" instead, which costs extra network calls, not a startup blocker.
-let db: SQLite.SQLiteDatabase | null = null;
-try {
-  db = SQLite.openDatabaseSync('resolve-cache.db');
-  db.execSync(`
+let database: SQLite.SQLiteDatabase | null | undefined;
+function getDatabase(): SQLite.SQLiteDatabase | null {
+  if (database !== undefined) return database;
+  try {
+    database = SQLite.openDatabaseSync('resolve-cache.db');
+    database.execSync(`
     CREATE TABLE IF NOT EXISTS search_cache (
       query TEXT PRIMARY KEY,
       video_id TEXT NOT NULL,
@@ -41,10 +44,12 @@ try {
       duration_ms REAL NOT NULL,
       cached_at INTEGER NOT NULL
     );
-  `);
-} catch (err) {
-  console.warn('[persistentCache] resolve-cache.db failed to open/init, disabled:', err);
-  db = null;
+    `);
+    database.runSync('DELETE FROM stream_cache WHERE cached_at < ?', Date.now() - STREAM_TTL_MS);
+  } catch {
+    database = null;
+  }
+  return database;
 }
 
 // Duration is part of the key, not just the query text — two tracks can share
@@ -55,7 +60,7 @@ const durationBucket = (durationSec?: number): string =>
   durationSec == null ? '' : String(Math.round(durationSec / 5) * 5);
 
 const normQuery = (query: string, durationSec?: number): string =>
-  `${query.trim().toLowerCase()}::${durationBucket(durationSec)}`;
+  `v2:${query.trim().toLowerCase()}::${durationBucket(durationSec)}`;
 
 type SearchRow = {
   video_id: string;
@@ -65,6 +70,7 @@ type SearchRow = {
 };
 
 export function getCachedSearch(query: string, durationSec?: number): FlatCandidate | undefined {
+  const db = getDatabase();
   if (!db) {return undefined;}
   try {
     const row = db.getFirstSync<SearchRow>(
@@ -84,6 +90,7 @@ export function getCachedSearch(query: string, durationSec?: number): FlatCandid
 }
 
 export function setCachedSearch(query: string, candidate: FlatCandidate, durationSec?: number): void {
+  const db = getDatabase();
   if (!db) {return;}
   try {
     db.runSync(
@@ -100,10 +107,10 @@ export function setCachedSearch(query: string, candidate: FlatCandidate, duratio
     // Best-effort cache write.
   }
 }
-
 // Called when a cached video id turns out to be dead (extraction failed) so
 // the next attempt re-searches instead of retrying the same id forever.
 export function evictCachedSearch(query: string, durationSec?: number): void {
+  const db = getDatabase();
   if (!db) {return;}
   try {
     db.runSync('DELETE FROM search_cache WHERE query = ?', normQuery(query, durationSec));
@@ -122,13 +129,17 @@ type StreamRow = {
 };
 
 export function getCachedStream(videoId: string): ExtractedFormat | undefined {
+  const db = getDatabase();
   if (!db) {return undefined;}
   try {
     const row = db.getFirstSync<StreamRow>(
       'SELECT url, codec, container, bitrate_kbps, duration_ms, cached_at FROM stream_cache WHERE video_id = ?',
       videoId,
     );
-    if (!row || Date.now() - row.cached_at >= STREAM_TTL_MS) {return undefined;}
+    if (!row) return undefined;
+    const expires = Number(row.url.match(/[?&]expire=(\d+)/)?.[1]) * 1000;
+    const expiresAt = Number.isFinite(expires) ? expires - EXPIRY_MARGIN_MS : Infinity;
+    if (Date.now() >= Math.min(row.cached_at + STREAM_TTL_MS, expiresAt)) return undefined;
     return {
       url: row.url,
       codec: row.codec,
@@ -145,6 +156,7 @@ export function getCachedStream(videoId: string): ExtractedFormat | undefined {
 // within its TTL (CDN urls can be revoked early) — drops it so the next
 // resolve does a fresh extraction instead of handing back the same dead URL.
 export function evictCachedStream(videoId: string): void {
+  const db = getDatabase();
   if (!db) {return;}
   try {
     db.runSync('DELETE FROM stream_cache WHERE video_id = ?', videoId);
@@ -154,6 +166,7 @@ export function evictCachedStream(videoId: string): void {
 }
 
 export function setCachedStream(videoId: string, format: ExtractedFormat): void {
+  const db = getDatabase();
   if (!db) {return;}
   try {
     db.runSync(
@@ -171,19 +184,3 @@ export function setCachedStream(videoId: string, format: ExtractedFormat): void 
     // Best-effort cache write.
   }
 }
-
-// Sweep of expired stream rows — cheap no-op if nothing's expired.
-// search_cache rows have no TTL and are left for evictCachedSearch to remove
-// individually.
-export function sweepExpiredStreams(): void {
-  if (!db) {return;}
-  try {
-    db.runSync('DELETE FROM stream_cache WHERE cached_at < ?', Date.now() - STREAM_TTL_MS);
-  } catch {
-    // ignore
-  }
-}
-
-// Run once per app launch (module init) rather than on a timer — this is a
-// mobile app, not a long-lived server process.
-sweepExpiredStreams();

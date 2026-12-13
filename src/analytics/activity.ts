@@ -202,6 +202,7 @@ async function upload(current: Reporter): Promise<void> {
 }
 
 export function startActivityReporting(): () => void {
+  if (!endpoint) return () => {};
   let timer: ReturnType<typeof setInterval> | undefined;
   const onAppState = (state: string | null) => {
     if (timer !== undefined) {clearInterval(timer);}

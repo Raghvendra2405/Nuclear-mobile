@@ -4,7 +4,8 @@ import { FC } from 'react';
 import { ActivityIndicator, Pressable } from 'react-native';
 
 import { trackId } from '../playback/mapTrack';
-import { useDownloads } from '../stores/downloads';
+import { isDownloaded, useDownloads } from '../stores/downloads';
+import { showToast } from '../stores/toast';
 import { colors } from '../theme';
 
 // Toggles offline download for a track. Shows a spinner while downloading and a
@@ -18,13 +19,24 @@ export const DownloadButton: FC<{ track: Track; size?: number }> = ({
   const download = useDownloads((s) => s.download);
   const remove = useDownloads((s) => s.remove);
 
-  if (item?.status === 'downloading') {
+  if (item?.status === 'downloading' || item?.status === 'queued') {
     return <ActivityIndicator size="small" color={colors.primary} />;
   }
 
-  const done = item?.status === 'done';
+  const done = isDownloaded(item);
   return (
-    <Pressable hitSlop={10} onPress={() => (done ? remove(track) : download(track))}>
+    <Pressable
+      hitSlop={10}
+      accessibilityRole="button"
+      accessibilityLabel={done ? `Remove download for ${track.title}` : `Download ${track.title}`}
+      onPress={async () => {
+        if (done) {
+          await remove(track);
+        } else if (!await download(track)) {
+          showToast("Couldn't download this track");
+        }
+      }}
+    >
       <Ionicons
         name={done ? 'checkmark-circle' : 'arrow-down-circle-outline'}
         size={size}

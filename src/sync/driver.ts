@@ -1,24 +1,21 @@
 import type { Track } from '@nuclearplayer/model';
-import TrackPlayer, { State } from 'react-native-track-player';
+import TrackPlayer, { Event } from 'react-native-track-player';
 
-import { withResolvedStream } from '../data/backend';
+import { refreshStreamCandidate, withResolvedStream } from '../data/backend';
 import { toRNTPTrack } from '../playback/mapTrack';
+import { beginQueueSession, notifyQueueChanged, remember } from '../playback/queueRegistry';
 import { setupPlayer } from '../playback/setup';
+import { invalidatePlayRequests } from '../playback/usePlayback';
 import type { RoomState, TrackMeta } from './protocol';
 import { syncServerNow, useSyncRoom } from './store';
 
-// Drives the local TrackPlayer from the room's authoritative state while a
-// "listening party" is active. The local player holds exactly one track at a
-// time (the room's current one) rather than its own pre-resolved queue —
-// the room's queue (metadata only) is the source of truth for what's
-// upcoming, rendered directly from room state in the UI.
-let unsubscribe: (() => void) | null = null;
-let driftTimer: ReturnType<typeof setInterval> | null = null;
-let loadedTrackId: string | null = null;
-let applying = false; // guards against overlapping async applies racing each other
+let unsubscribe: (() => void) | undefined;
+let driftTimer: ReturnType<typeof setInterval> | undefined;
+let loadedKey: string | null | undefined;
+let pending = false;
+let applying = false;
+let failed: { key: string; retries: number; queued: boolean } | undefined;
 
-// Reconstruct a minimal playable Track from the room's flat metadata so the
-// existing resolve pipeline (withResolvedStream) works unmodified.
 function metaToTrack(meta: TrackMeta): Track {
   const sep = meta.id.indexOf(':');
   const provider = sep > 0 ? meta.id.slice(0, sep) : 'youtube';
@@ -32,116 +29,114 @@ function metaToTrack(meta: TrackMeta): Track {
   };
 }
 
-async function applyRoomState(room: RoomState): Promise<void> {
-  if (applying) {return;}
-  applying = true;
-  try {
-    // "Play from Main": only the host's device actually produces audio —
-    // everyone else just watches room state (rendered directly from it in
-    // the UI) without loading anything locally. Stop and clear whatever this
-    // device had loaded if it just lost audio-driving responsibility (e.g.
-    // the host switched modes mid-session).
-    const isHost = useSyncRoom.getState().isHost;
-    if (room.mode === 'host-only' && !isHost) {
-      // loadedTrackId only tracks what *this driver* has loaded — it's still
-      // null the moment a room is joined even if solo playback was already
-      // running beforehand, so gating the stop on it left pre-existing solo
-      // audio playing right through a host-only join. Stop unconditionally;
-      // pause()/reset() on an already-idle player is a cheap no-op.
-      await TrackPlayer.pause().catch(() => {});
-      await TrackPlayer.reset().catch(() => {});
-      loadedTrackId = null;
-      return;
-    }
+function audibleTrack(room: RoomState | null, isHost: boolean) {
+  if (!room || (room.mode === 'host-only' && !isHost)) return null;
+  const track = room.queue[room.currentIndex]?.track;
+  return track ? { key: `${room.code}:${room.currentIndex}:${track.id}`, track } : null;
+}
 
-    const current = room.queue[room.currentIndex];
-    if (!current) {
-      // Same reasoning as above — an empty room must stop whatever's
-      // playing, not just whatever this driver itself previously loaded.
-      await TrackPlayer.pause().catch(() => {});
-      await TrackPlayer.reset().catch(() => {});
-      loadedTrackId = null;
-      return;
-    }
-
-    if (loadedTrackId !== current.track.id) {
-      await setupPlayer();
-      const resolved = await withResolvedStream(metaToTrack(current.track));
-      // The user may have left the room, or the room moved on to a
-      // different track, while this resolve was in flight — loading and
-      // playing a now-stale selection would start audio the user never
-      // asked for (or already walked away from).
-      const latestRoom = useSyncRoom.getState().room;
-      const latestCurrent = latestRoom?.queue[latestRoom.currentIndex];
-      if (!latestRoom || latestCurrent?.track.id !== current.track.id) {return;}
-      const rntp = toRNTPTrack(resolved);
-      if (!rntp) {return;}
+async function applyLatestRoom(): Promise<void> {
+  const initial = useSyncRoom.getState();
+  const target = audibleTrack(initial.room, initial.isHost);
+  if (!target) {
+    if (loadedKey !== null) {
       await TrackPlayer.reset();
-      await TrackPlayer.add(rntp);
-      loadedTrackId = current.track.id;
+      loadedKey = null;
+      notifyQueueChanged();
     }
+    return;
+  }
 
-    // Every device plays at the same speed, always — nothing in this app
-    // exposes a rate control, so any deviation here (OS-level accessibility
-    // setting, a stray native default) is a bug to correct, not a user choice.
-    const rate = await TrackPlayer.getRate();
-    if (Math.abs(rate - 1) > 0.01) {await TrackPlayer.setRate(1);}
+  const retry = failed?.key === target.key && failed.queued;
+  if (loadedKey !== target.key || retry) {
+    if (retry && failed) failed.queued = false;
+    if (failed?.key !== target.key) failed = undefined;
+    const track = metaToTrack(target.track);
+    await setupPlayer();
+    const resolved = retry ? await refreshStreamCandidate(track) : await withResolvedStream(track);
+    const latest = useSyncRoom.getState();
+    if (audibleTrack(latest.room, latest.isHost)?.key !== target.key) return;
+    const native = toRNTPTrack(resolved);
+    if (!native) return;
+    if (!latest.room?.isPlaying) await TrackPlayer.pause();
+    const current = useSyncRoom.getState();
+    if (audibleTrack(current.room, current.isHost)?.key !== target.key) return;
+    remember([track]);
+    await TrackPlayer.setQueue([native]);
+    loadedKey = target.key;
+    notifyQueueChanged();
+    await TrackPlayer.setRate(1);
+  }
 
-    const elapsedMs = room.isPlaying ? Math.max(0, syncServerNow() - room.positionAtMs) : 0;
-    const targetSec = (room.positionMs + elapsedMs) / 1000;
-    const progress = await TrackPlayer.getProgress();
-    // Correct drift beyond ~0.5s — tight enough to feel in sync, loose
-    // enough that normal network jitter doesn't cause constant re-seeking.
-    if (Math.abs(progress.position - targetSec) > 0.5) {
-      await TrackPlayer.seekTo(Math.max(0, targetSec));
+  const [progress, playWhenReady] = await Promise.all([TrackPlayer.getProgress(), TrackPlayer.getPlayWhenReady()]);
+  const latest = useSyncRoom.getState();
+  const room = latest.room;
+  if (!room || audibleTrack(room, latest.isHost)?.key !== target.key) return;
+  if (!room.isPlaying && playWhenReady) await TrackPlayer.pause();
+  const elapsedMs = room.isPlaying ? Math.max(0, syncServerNow() - room.positionAtMs) : 0;
+  const targetSec = Math.max(0, (room.positionMs + elapsedMs) / 1000);
+  if (Math.abs(progress.position - targetSec) > 0.5) await TrackPlayer.seekTo(targetSec);
+  if (room.isPlaying && !playWhenReady && useSyncRoom.getState().room === room) await TrackPlayer.play();
+}
+
+function reconcile(): void {
+  pending = true;
+  if (applying) return;
+  applying = true;
+  void (async () => {
+    while (pending) {
+      pending = false;
+      await applyLatestRoom().catch(() => {});
     }
-
-    // "Playing" is the only state that counts as not-paused — Buffering,
-    // Ready, Loading, etc. all previously fell through the "already matches
-    // room.isPlaying" gap on the pause side: if the room wants paused while
-    // the player happens to be Buffering (not yet Playing), the old
-    // !isActuallyPlaying check treated that as "already paused" and skipped
-    // calling pause() — so once buffering finished the track would start
-    // audibly playing despite the room saying paused.
-    const state = (await TrackPlayer.getPlaybackState()).state;
-    const isPaused = state === State.Paused || state === State.Stopped || state === State.None;
-    if (room.isPlaying && state !== State.Playing) {await TrackPlayer.play();}
-    else if (!room.isPlaying && !isPaused) {await TrackPlayer.pause();}
-  } catch {
-    // best-effort — a resolve failure here shouldn't crash the room session
-  } finally {
     applying = false;
+  })();
+}
+
+function updateDriftTimer(): void {
+  const { room, isHost } = useSyncRoom.getState();
+  const playing = room?.isPlaying && audibleTrack(room, isHost);
+  if (playing && !driftTimer) driftTimer = setInterval(reconcile, 5000);
+  if (!playing && driftTimer) {
+    clearInterval(driftTimer);
+    driftTimer = undefined;
   }
 }
 
 export function startSyncDriver(): void {
-  if (unsubscribe) {return;}
-  unsubscribe = useSyncRoom.subscribe((state, prev) => {
-    if (state.room && state.room !== prev.room) {
-      void applyRoomState(state.room);
+  if (unsubscribe) return;
+  const roomSub = useSyncRoom.subscribe((state, previous) => {
+    if (state.room === previous.room && state.isHost === previous.isHost) return;
+    if (state.room?.code !== previous.room?.code) {
+      invalidatePlayRequests();
+      beginQueueSession(false);
+      loadedKey = undefined;
+      failed = undefined;
     }
-    if (!state.room && prev.room) {
-      // Left the room — hand control back to solo playback. Resetting
-      // loadedTrackId alone doesn't stop anything: there's no "next"
-      // applyRoomState call to act on it once the room is gone, so without
-      // an explicit stop here the room's last-loaded track just keeps
-      // playing, now completely unsynced.
-      loadedTrackId = null;
-      void TrackPlayer.pause().catch(() => {});
-      void TrackPlayer.reset().catch(() => {});
-    }
+    updateDriftTimer();
+    reconcile();
   });
-  driftTimer = setInterval(() => {
-    const room = useSyncRoom.getState().room;
-    if (room) {void applyRoomState(room);}
-  }, 5000);
+  const playerSub = TrackPlayer.addEventListener(Event.PlaybackError, () => {
+    const { room, isHost } = useSyncRoom.getState();
+    const target = audibleTrack(room, isHost);
+    if (!target || loadedKey !== target.key) return;
+    const retries = failed?.key === target.key ? failed.retries : 0;
+    if (failed?.queued || retries >= 2) return;
+    failed = { key: target.key, queued: true, retries: retries + 1 };
+    reconcile();
+  });
+  unsubscribe = () => {
+    roomSub();
+    playerSub.remove();
+  };
+  if (useSyncRoom.getState().room) {
+    updateDriftTimer();
+    reconcile();
+  }
 }
 
 export function stopSyncDriver(): void {
   unsubscribe?.();
-  unsubscribe = null;
-  if (driftTimer) {
-    clearInterval(driftTimer);
-    driftTimer = null;
-  }
+  unsubscribe = undefined;
+  if (driftTimer) clearInterval(driftTimer);
+  driftTimer = undefined;
 }

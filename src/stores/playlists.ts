@@ -28,7 +28,7 @@ const newId = (): string => `${Date.now()}-${Math.random().toString(36).slice(2,
 
 export const usePlaylists = create<PlaylistsState>()(
   persist(
-    (set, get) => ({
+    (set) => ({
       playlists: [],
 
       create: (name) => {
@@ -72,7 +72,17 @@ export const usePlaylists = create<PlaylistsState>()(
 
       reorderTracks: (id, tracks) =>
         set((state) => ({
-          playlists: state.playlists.map((p) => (p.id === id ? { ...p, tracks } : p)),
+          playlists: state.playlists.map((p) => {
+            if (p.id !== id) return p;
+            const remaining = new Map(p.tracks.map((track) => [trackId(track), track]));
+            const reordered = tracks.flatMap((track) => {
+              const id = trackId(track);
+              const current = remaining.get(id);
+              remaining.delete(id);
+              return current ? [current] : [];
+            });
+            return { ...p, tracks: [...reordered, ...remaining.values()] };
+          }),
         })),
     }),
     { name: 'playlists', storage: createJSONStorage(() => fileStorage) },

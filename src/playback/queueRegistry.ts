@@ -1,4 +1,5 @@
 import type { Track } from '@nuclearplayer/model';
+import { create } from 'zustand';
 
 import { trackId } from './mapTrack';
 
@@ -59,6 +60,33 @@ export function recall(id: string): Track | undefined {
 // search plays; off for explicit playlists/albums so their tracks aren't diluted
 // with recommendations (recs still take over once such a list ends).
 let radioMode = false;
+let queueSession = 0;
+let preparing = false;
+
+export const usePlaybackQueue = create(() => ({ revision: 0, autoplaySuggestions: [] as Track[] }));
+export const notifyQueueChanged = () => usePlaybackQueue.setState(({ revision }) => ({ revision: revision + 1 }));
+
+export function showAutoplaySuggestions(session: number, tracks: Track[]): void {
+  if (session !== queueSession) return;
+  const suggestions = tracks.slice(0, 8);
+  const previous = usePlaybackQueue.getState().autoplaySuggestions;
+  if (suggestions.length === previous.length && suggestions.every((track, index) => track === previous[index])) return;
+  usePlaybackQueue.setState({ autoplaySuggestions: suggestions });
+}
+
+export function beginQueueSession(radio: boolean, hasContext = false): number {
+  radioMode = radio;
+  preparing = hasContext;
+  playedSongKeys.clear();
+  const session = ++queueSession;
+  showAutoplaySuggestions(session, []);
+  return session;
+}
+export function finishQueuePreparation(session: number): void {
+  if (queueSession === session) preparing = false;
+}
+export const isPreparingQueue = () => preparing;
+export const currentQueueSession = () => queueSession;
 export const setRadioMode = (on: boolean): void => {
   radioMode = on;
 };

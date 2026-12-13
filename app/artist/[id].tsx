@@ -1,4 +1,3 @@
-import { Ionicons } from '@expo/vector-icons';
 import type { AlbumRef, ArtworkSet } from '@nuclearplayer/model';
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -12,6 +11,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { CollectionPlaybackActions } from '../../src/components/CollectionPlaybackActions';
 import { EmptyState } from '../../src/components/EmptyState';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
 import { SectionHeader } from '../../src/components/SectionHeader';
@@ -31,22 +31,20 @@ export default function ArtistScreen() {
   const insets = useSafeAreaInsets();
   const cardSize = useCardSize();
   const heroSize = useHeroArtSize();
-  const { playTrack, playList } = usePlayback();
-  const [artist, setArtist] = useState<ArtistDetails | null>(null);
-  const [status, setStatus] = useState<'loading' | 'error' | 'done'>('loading');
+  const { playTrack } = usePlayback();
+  const [response, setResponse] = useState<{ id: string; data: ArtistDetails | null }>();
+  const current = response?.id === id ? response : undefined;
+  const artist = current?.data;
+  const status = !current ? 'loading' : artist ? 'done' : 'error';
 
   useEffect(() => {
     let cancelled = false;
-    setStatus('loading');
     getArtist(id)
-      .then((a) => {
-        if (!cancelled) {
-          setArtist(a);
-          setStatus('done');
-        }
+      .then((data) => {
+        if (!cancelled) setResponse({ id, data });
       })
       .catch(() => {
-        if (!cancelled) setStatus('error');
+        if (!cancelled) setResponse({ id, data: null });
       });
     return () => {
       cancelled = true;
@@ -95,24 +93,16 @@ export default function ArtistScreen() {
 
           {artist.topTracks.length > 0 && (
             <View className="mt-4 px-5">
-              <SectionHeader
-                title="Top tracks"
-                action={
-                  <Pressable
-                    onPress={() => playList(artist.topTracks).catch(() => showToast("Couldn't play these tracks"))}
-                    hitSlop={10}
-                    className="h-9 w-9 items-center justify-center rounded-full bg-primary active:opacity-80"
-                  >
-                    <Ionicons name="play" size={16} color={colors.foreground} />
-                  </Pressable>
-                }
-              />
+              <SectionHeader title="Top tracks" />
+              <View className="mb-2">
+                <CollectionPlaybackActions tracks={artist.topTracks} />
+              </View>
               {artist.topTracks.map((track, i) => (
                 <TrackRow
                   key={`${track.source.provider}:${track.source.id}`}
                   track={track}
                   index={i}
-                  onPress={() => playTrack(track, artist.topTracks)}
+                  onPress={() => playTrack(track, artist.topTracks).catch(() => showToast("Couldn't play this track"))}
                 />
               ))}
             </View>

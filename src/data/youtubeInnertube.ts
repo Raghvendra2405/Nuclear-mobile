@@ -8,8 +8,10 @@
 // adaptiveFormats come back with a direct, un-ciphered CDN url (verified
 // against live YouTube), so no BotGuard/PoToken challenge or JS evaluator is
 // needed for the common case.
-import { Innertube } from 'youtubei.js/react-native';
+import type { Track } from '@nuclearplayer/model';
+import { Innertube, YTNodes } from 'youtubei.js/react-native';
 
+import { cached } from '../providers/cache';
 import type { ExtractedFormat, FlatCandidate } from './ytExtractor';
 
 const NETWORK_ERROR_CODE = 'E_YT_NETWORK';
@@ -32,6 +34,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 let innertube: Promise<Innertube> | undefined;
+let musicSession: Promise<Innertube> | undefined;
 
 function getInnertube(): Promise<Innertube> {
   if (!innertube) {
@@ -41,6 +44,47 @@ function getInnertube(): Promise<Innertube> {
     });
   }
   return innertube;
+}
+
+export async function searchMusicTracks(query: string, limit: number): Promise<Track[]> {
+  const term = query.trim().replace(/\s+/gu, ' ');
+  const tracks = await cached(`youtube-music:${term.toLowerCase()}`, 5 * 60_000, () => loadMusicTracks(term));
+  return tracks.slice(0, limit);
+}
+
+async function loadMusicTracks(query: string): Promise<Track[]> {
+  // Catalog search only needs the session context. Loading the YouTube player
+  // is reserved for the separate stream extraction path.
+  musicSession ??= Innertube.create({
+    generate_session_locally: true,
+    retrieve_player: false,
+    location: (process.env.EXPO_PUBLIC_NUCLEAR_COUNTRY ?? 'in').toUpperCase(),
+  }).catch((err) => {
+    musicSession = undefined;
+    throw err;
+  });
+  const session = await withTimeout(musicSession, RESOLVE_TIMEOUT_MS);
+  const result = await withTimeout(session.music.search(query, { type: 'song' }), 8000);
+  const tracks: Track[] = [];
+  const seen = new Set<string>();
+  for (const shelf of result.contents?.filterType(YTNodes.MusicShelf) ?? []) {
+    for (const item of shelf.contents) {
+      const { id, title, artists, duration, thumbnails } = item;
+      if (item.item_type !== 'song' || !id || !title || !artists?.length || seen.has(id)) continue;
+      seen.add(id);
+      tracks.push({
+        title,
+        artists: artists.map(({ name }) => ({ name, roles: ['main'] })),
+        durationMs: duration?.seconds ? duration.seconds * 1000 : undefined,
+        artwork: thumbnails.length ? {
+          items: [...thumbnails].sort((a, b) => a.width - b.width)
+            .map((art) => ({ ...art, purpose: 'cover' })),
+        } : undefined,
+        source: { provider: 'youtube', id, url: `https://music.youtube.com/watch?v=${id}` },
+      });
+    }
+  }
+  return tracks;
 }
 
 function rethrowTagged(err: unknown): never {

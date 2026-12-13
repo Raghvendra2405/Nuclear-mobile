@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   GestureResponderEvent,
@@ -11,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import {
+import TrackPlayer, {
   RepeatMode,
   State,
   useActiveTrack,
@@ -23,6 +23,7 @@ import {
 import { DownloadButton } from '../src/components/DownloadButton';
 import { trackId } from '../src/playback/mapTrack';
 import { refillRadio } from '../src/playback/service';
+import { setupPlayer } from '../src/playback/setup';
 import { usePlayback } from '../src/playback/usePlayback';
 import { useAutoplay } from '../src/stores/autoplay';
 import { useFavorites } from '../src/stores/favorites';
@@ -45,8 +46,16 @@ export default function PlayerScreen() {
   const track = useActiveTrack();
   const { playing } = useIsPlaying();
   const { position, duration } = useProgress(250);
-  const { togglePlay, next, previous, seekTo, repeatMode, cycleRepeat, shuffle } =
+  const { togglePlay, next, previous, seekTo, cycleRepeat, shuffle } =
     usePlayback();
+  const [repeatMode, setRepeatMode] = useState(RepeatMode.Off);
+  useEffect(() => {
+    let mounted = true;
+    setupPlayer().then(() => TrackPlayer.getRepeatMode()).then((mode) => {
+      if (mounted) setRepeatMode(mode);
+    }).catch(() => {});
+    return () => { mounted = false; };
+  }, []);
   const playbackState = usePlaybackState();
 
   const nowPlayingTrack = useNowPlaying((s) => s.track);
@@ -193,7 +202,7 @@ export default function PlayerScreen() {
             color={colors.foreground}
           />
         </Pressable>
-        <Pressable hitSlop={12} onPress={cycleRepeat}>
+        <Pressable hitSlop={12} onPress={() => cycleRepeat().then(setRepeatMode).catch(() => {})}>
           <Ionicons
             name="repeat"
             size={26}

@@ -1,84 +1,102 @@
-// Tiny in-memory TTL cache to make repeat metadata requests instant (search,
-// dashboard, artist/album, playlists, lyrics). Lives for the app process;
-// cleared on cold start.
 import * as SQLite from 'expo-sqlite';
 
-type Entry = { value: unknown; expiresAt: number };
+type Entry = { value: unknown; expiresAt: number; staleUntil?: number };
 const store = new Map<string, Entry>();
+const inflight = new Map<string, Promise<unknown>>();
+const MAX_ENTRIES = 256;
+const STALE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
-export async function cached<T>(
+function remember(key: string, entry: Entry): void {
+  store.delete(key);
+  store.set(key, entry);
+  if (store.size > MAX_ENTRIES) {
+    const oldest = store.keys().next().value;
+    if (oldest !== undefined) store.delete(oldest);
+  }
+}
+
+function share<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const existing = inflight.get(key);
+  if (existing) return existing as Promise<T>;
+  const request = Promise.resolve().then(load).finally(() => inflight.delete(key));
+  inflight.set(key, request);
+  return request;
+}
+
+export function cached<T>(key: string, ttlMs: number, produce: () => Promise<T>): Promise<T> {
+  const hit = store.get(key);
+  if (hit && hit.expiresAt > Date.now()) {
+    remember(key, hit);
+    return Promise.resolve(hit.value as T);
+  }
+  return share(key, async () => {
+    const value = await produce();
+    remember(key, { value, expiresAt: Date.now() + ttlMs });
+    return value;
+  });
+}
+
+let database: Promise<SQLite.SQLiteDatabase | null> | undefined;
+
+function getDatabase() {
+  database ??= SQLite.openDatabaseAsync('metadata-cache.db').then(async (db) => {
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS metadata_cache (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+    `);
+    await db.runAsync('DELETE FROM metadata_cache WHERE expires_at < ?', Date.now() - STALE_RETENTION_MS);
+    return db;
+  }).catch(() => null);
+  return database;
+}
+
+export function cachedPersistent<T>(
   key: string,
   ttlMs: number,
   produce: () => Promise<T>,
 ): Promise<T> {
   const hit = store.get(key);
   if (hit && hit.expiresAt > Date.now()) {
-    return hit.value as T;
+    remember(key, hit);
+    return Promise.resolve(hit.value as T);
   }
-  const value = await produce();
-  store.set(key, { value, expiresAt: Date.now() + ttlMs });
-  if (store.size > 500) {
-    const now = Date.now();
-    for (const [k, v] of store) if (v.expiresAt <= now) store.delete(k);
-  }
-  return value;
-}
-
-// Persistent counterpart for metadata worth surviving an app restart
-// (currently just recommendations — re-fetching "similar songs" from
-// Last.fm on every cold start burns both battery (radio wake) and data for
-// no real freshness benefit). Same in-memory layer still sits in front via
-// the caller using `cached()` first; this is the cold-start fallback.
-//
-// This runs at module-import time — reachable from index.js's very first
-// static import, before Expo Router (or even AppRegistry) has done anything.
-// An uncaught exception here (corrupt db file, disk full, schema mismatch)
-// would otherwise crash the whole bundle before even the sign-in screen can
-// render. Falling back to `db = null` degrades to "no persistent cache"
-// instead, which is a cosmetic loss, not a startup blocker.
-let db: SQLite.SQLiteDatabase | null = null;
-try {
-  db = SQLite.openDatabaseSync('metadata-cache.db');
-  db.execSync(`
-    CREATE TABLE IF NOT EXISTS metadata_cache (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL,
-      expires_at INTEGER NOT NULL
-    );
-  `);
-  db.runSync('DELETE FROM metadata_cache WHERE expires_at < ?', Date.now());
-} catch (err) {
-  console.warn('[cache] metadata-cache.db failed to open/init, persistent cache disabled:', err);
-  db = null;
-}
-
-export async function cachedPersistent<T>(
-  key: string,
-  ttlMs: number,
-  produce: () => Promise<T>,
-): Promise<T> {
-  if (!db) {return produce();}
-  try {
-    const row = db.getFirstSync<{ value: string; expires_at: number }>(
-      'SELECT value, expires_at FROM metadata_cache WHERE key = ?',
-      key,
-    );
-    if (row && row.expires_at > Date.now()) {
-      return JSON.parse(row.value) as T;
+  return share(key, async () => {
+    const db = await getDatabase();
+    let stale = hit;
+    try {
+      const row = await db?.getFirstAsync<{ value: string; expires_at: number }>(
+        'SELECT value, expires_at FROM metadata_cache WHERE key = ?', key,
+      );
+      if (row) {
+        const entry = { value: JSON.parse(row.value), expiresAt: row.expires_at };
+        if (entry.expiresAt > Date.now()) {
+          remember(key, entry);
+          return entry.value as T;
+        }
+        stale = entry;
+      }
+    } catch {
+      // A broken cache entry can be repopulated from the provider.
     }
-  } catch {
-    // Fall through to re-producing the value below.
-  }
-  const value = await produce();
-  try {
-    db.runSync(
+    let value: T;
+    try {
+      value = await produce();
+    } catch (err) {
+      const now = Date.now();
+      const staleUntil = stale && (stale.staleUntil ?? stale.expiresAt + STALE_RETENTION_MS);
+      if (!stale || staleUntil == null || staleUntil <= now) throw err;
+      remember(key, { value: stale.value, expiresAt: Math.min(now + 30_000, staleUntil), staleUntil });
+      return stale.value as T;
+    }
+    const expiresAt = Date.now() + ttlMs;
+    remember(key, { value, expiresAt });
+    await db?.runAsync(
       'INSERT OR REPLACE INTO metadata_cache (key, value, expires_at) VALUES (?, ?, ?)',
-      key,
-      JSON.stringify(value),
-      Date.now() + ttlMs,
-    );
-  } catch {
-    // Best-effort cache write; the value is still returned either way.
-  }
-  return value;
+      key, JSON.stringify(value), expiresAt,
+    ).catch(() => {});
+    return value;
+  });
 }

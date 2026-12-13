@@ -9,6 +9,10 @@ import { MiniPlayer } from '../../src/components/MiniPlayer';
 import { colors } from '../../src/theme';
 
 type IoniconName = ComponentProps<typeof Ionicons>['name'];
+const icon = (name: IoniconName) =>
+  function TabIcon({ focused, size }: { focused: boolean; size: number }) {
+    return <Ionicons name={name} color={focused ? colors.primary : colors.muted} size={size} />;
+  };
 
 // Self-built tab bar driven only by the plain props expo-router's Tabs
 // passes in. Its shape here is expo-router's own (state/descriptors/emitter/
@@ -56,17 +60,6 @@ const CustomTabBar: FC<BottomTabBarProps> = ({ state, descriptors, emitter, navi
 
 export default function TabsLayout() {
   const { t } = useTranslation('navigation');
-
-  // Props typed loosely: React Navigation's internal ColorValue type (string |
-  // number | OpaqueColorValue, version-dependent) isn't worth chasing exactly
-  // here — Ionicons accepts the same broad color type Navigation passes in.
-  const icon = (name: IoniconName) => {
-    const TabIcon = ({ color, size }: { focused: boolean; color: unknown; size: number }) => (
-      <Ionicons name={name} color={color as string} size={size} />
-    );
-    TabIcon.displayName = `TabIcon(${name})`;
-    return TabIcon;
-  };
 
   return (
     <Tabs
