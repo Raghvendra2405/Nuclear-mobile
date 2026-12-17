@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 import { FC, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 
+import { playbackErrorMessage } from '../data/backend';
 import { formatDuration } from '../format';
 import { thumbUrl, trackId } from '../playback/mapTrack';
 import { remember } from '../playback/queueRegistry';
@@ -36,7 +37,7 @@ export const TrackRow: FC<TrackRowProps> = ({ track, onPress, onRemoveFromPlayli
   const handleAddToQueue = () => {
     addToQueue(track)
       .then(() => showToast(`Added "${track.title}" to queue`))
-      .catch(() => showToast('Could not add to queue'));
+      .catch((err) => showToast(playbackErrorMessage(err, 'Could not add to queue')));
   };
 
   const handleAddToPlaylist = () => {

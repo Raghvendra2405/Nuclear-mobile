@@ -6,6 +6,7 @@ import { CollectionPlaybackActions } from '../../src/components/CollectionPlayba
 import { EmptyState } from '../../src/components/EmptyState';
 import { TrackRow } from '../../src/components/TrackRow';
 import { usePlayback } from '../../src/playback/usePlayback';
+import { playbackErrorMessage } from '../../src/data/backend';
 import { useFavorites } from '../../src/stores/favorites';
 import { showToast } from '../../src/stores/toast';
 
@@ -36,7 +37,7 @@ export default function LibraryScreen() {
           <TrackRow
             track={item}
             index={index}
-            onPress={() => playTrack(item, favorites).catch(() => showToast("Couldn't play this track"))}
+            onPress={() => playTrack(item, favorites).catch((err) => showToast(playbackErrorMessage(err, "Couldn't play this track")))}
           />
         )}
         ListEmptyComponent={

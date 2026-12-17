@@ -28,6 +28,7 @@ import { usePlayback } from '../src/playback/usePlayback';
 import { useAutoplay } from '../src/stores/autoplay';
 import { useFavorites } from '../src/stores/favorites';
 import { useNowPlaying } from '../src/stores/nowPlaying';
+import { showToast } from '../src/stores/toast';
 import { colors } from '../src/theme';
 
 const formatTime = (seconds: number): string => {
@@ -83,7 +84,7 @@ export default function PlayerScreen() {
       return;
     }
     const fraction = Math.min(1, Math.max(0, e.nativeEvent.locationX / barWidth));
-    seekTo(fraction * duration);
+    seekTo(fraction * duration).catch(() => showToast('Couldn’t seek in this song.'));
   };
 
   return (
@@ -92,7 +93,7 @@ export default function PlayerScreen() {
       style={{ paddingTop: insets.top + 8, paddingBottom: insets.bottom + 24 }}
     >
       <View className="flex-row items-center justify-between">
-        <Pressable hitSlop={12} onPress={() => router.back()}>
+        <Pressable hitSlop={12} onPress={() => router.canGoBack() ? router.back() : router.replace('/(tabs)')}>
           <Ionicons name="chevron-down" size={28} color={colors.foreground} />
         </Pressable>
         <Text className="text-xs uppercase tracking-widest text-muted">
@@ -173,7 +174,7 @@ export default function PlayerScreen() {
       </View>
 
       <View className="mt-8 flex-row items-center justify-center gap-7">
-        <Pressable hitSlop={12} onPress={shuffle}>
+        <Pressable hitSlop={12} onPress={() => shuffle().catch(() => showToast('Couldn’t shuffle the queue.'))}>
           <Ionicons name="shuffle" size={26} color={colors.foreground} />
         </Pressable>
         <Pressable hitSlop={12} onPress={previous}>
@@ -181,7 +182,7 @@ export default function PlayerScreen() {
         </Pressable>
         <Pressable
           hitSlop={12}
-          onPress={togglePlay}
+          onPress={() => togglePlay().catch(() => showToast('Couldn’t change playback. Try again.'))}
           disabled={busy}
           className="h-20 w-20 items-center justify-center rounded-full bg-primary"
         >

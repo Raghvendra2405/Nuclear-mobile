@@ -16,7 +16,7 @@ import { EmptyState } from '../../src/components/EmptyState';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
 import { SectionHeader } from '../../src/components/SectionHeader';
 import { TrackRow } from '../../src/components/TrackRow';
-import { type ArtistDetails, getArtist } from '../../src/data/backend';
+import { type ArtistDetails, getArtist, playbackErrorMessage } from '../../src/data/backend';
 import { usePlayback } from '../../src/playback/usePlayback';
 import { useCardSize, useHeroArtSize } from '../../src/responsive';
 import { showToast } from '../../src/stores/toast';
@@ -102,7 +102,7 @@ export default function ArtistScreen() {
                   key={`${track.source.provider}:${track.source.id}`}
                   track={track}
                   index={i}
-                  onPress={() => playTrack(track, artist.topTracks).catch(() => showToast("Couldn't play this track"))}
+                  onPress={() => playTrack(track, artist.topTracks).catch((err) => showToast(playbackErrorMessage(err, "Couldn't play this track")))}
                 />
               ))}
             </View>

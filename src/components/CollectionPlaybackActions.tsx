@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import type { Track } from '@nuclearplayer/model';
 import { Pressable, Text, View } from 'react-native';
 
+import { playbackErrorMessage } from '../data/backend';
 import { usePlayback } from '../playback/usePlayback';
 import { showToast } from '../stores/toast';
 import { colors } from '../theme';
@@ -10,12 +11,14 @@ type Props = {
   tracks: Track[];
   playLabel?: string;
   errorMessage?: string;
+  onShuffle?: (order: Track[]) => void;
 };
 
 export function CollectionPlaybackActions({
   tracks,
   playLabel = 'Play',
   errorMessage = "Couldn't play these tracks",
+  onShuffle,
 }: Props) {
   const { playList, shuffleList } = usePlayback();
   if (!tracks.length) return null;
@@ -24,7 +27,7 @@ export function CollectionPlaybackActions({
     <View className="flex-row gap-2">
       <Pressable
         accessibilityRole="button"
-        onPress={() => playList(tracks).catch(() => showToast(errorMessage))}
+        onPress={() => playList(tracks).catch((err) => showToast(playbackErrorMessage(err, errorMessage)))}
         className="min-h-12 flex-1 flex-row items-center justify-center gap-2 rounded-2xl bg-primary px-3 py-3 active:opacity-80"
       >
         <Ionicons name="play" size={20} color={colors.background} />
@@ -33,7 +36,7 @@ export function CollectionPlaybackActions({
       {tracks.length > 1 && (
         <Pressable
           accessibilityRole="button"
-          onPress={() => shuffleList(tracks).catch(() => showToast(errorMessage))}
+          onPress={() => shuffleList(tracks, onShuffle).catch((err) => showToast(playbackErrorMessage(err, errorMessage)))}
           className="min-h-12 flex-1 flex-row items-center justify-center gap-2 rounded-2xl bg-surfaceElevated px-3 py-3 active:opacity-80"
         >
           <Ionicons name="shuffle" size={20} color={colors.primary} />

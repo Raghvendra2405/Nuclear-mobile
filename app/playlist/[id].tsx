@@ -1,7 +1,8 @@
 import type { Track } from '@nuclearplayer/model';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Pressable, View } from 'react-native';
+import { useState } from 'react';
+import { Pressable, Text, TextInput, View } from 'react-native';
 import DraggableFlatList, {
   type RenderItemParams,
   ScaleDecorator,
@@ -14,6 +15,7 @@ import { EmptyState } from '../../src/components/EmptyState';
 import { PlaylistDownloadButton } from '../../src/components/PlaylistDownloadButton';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
 import { TrackRow } from '../../src/components/TrackRow';
+import { playbackErrorMessage } from '../../src/data/backend';
 import { trackId } from '../../src/playback/mapTrack';
 import { usePlayback } from '../../src/playback/usePlayback';
 import { usePlaylists } from '../../src/stores/playlists';
@@ -29,6 +31,8 @@ export default function PlaylistDetailScreen() {
   const removePlaylist = usePlaylists((s) => s.remove);
   const removeTrack = usePlaylists((s) => s.removeTrack);
   const reorderTracks = usePlaylists((s) => s.reorderTracks);
+  const renamePlaylist = usePlaylists((s) => s.rename);
+  const [draftName, setDraftName] = useState<string | null>(null);
 
   if (!playlist) {
     return (
@@ -39,24 +43,50 @@ export default function PlaylistDetailScreen() {
     );
   }
 
+  const saveName = () => {
+    if (!draftName?.trim()) return;
+    renamePlaylist(playlist.id, draftName);
+    setDraftName(null);
+  };
+
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader
         title={playlist.name}
         right={
-          <Pressable
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel="Delete playlist"
-            onPress={() => {
-              removePlaylist(playlist.id);
-              router.back();
-            }}
-          >
-            <Ionicons name="trash-outline" size={22} color={colors.muted} />
-          </Pressable>
+          <View className="flex-row items-center gap-5">
+            <Pressable
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Rename playlist"
+              onPress={() => setDraftName(playlist.name)}
+            >
+              <Ionicons name="pencil-outline" size={22} color={colors.muted} />
+            </Pressable>
+            <Pressable
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Delete playlist"
+              onPress={() => {
+                removePlaylist(playlist.id);
+                router.back();
+              }}
+            >
+              <Ionicons name="trash-outline" size={22} color={colors.muted} />
+            </Pressable>
+          </View>
         }
       />
+      {draftName != null && (
+        <View className="mx-5 mb-3 flex-row items-center gap-4 rounded-2xl bg-surface px-4 py-2">
+          <TextInput accessibilityLabel="Playlist name" autoFocus value={draftName} onChangeText={setDraftName}
+            returnKeyType="done" onSubmitEditing={saveName} className="min-h-11 flex-1 text-base text-foreground" />
+          <Pressable accessibilityRole="button" onPress={() => setDraftName(null)}><Text className="text-muted">Cancel</Text></Pressable>
+          <Pressable accessibilityRole="button" disabled={!draftName.trim()} onPress={saveName}>
+            <Text className={draftName.trim() ? 'text-primary' : 'text-muted'}>Save</Text>
+          </Pressable>
+        </View>
+      )}
       <GestureHandlerRootView style={{ flex: 1 }}>
         <DraggableFlatList
           data={playlist.tracks}
@@ -66,7 +96,8 @@ export default function PlaylistDetailScreen() {
           ListHeaderComponent={
             playlist.tracks.length > 0 ? (
               <View className="mb-3 gap-2">
-                <CollectionPlaybackActions tracks={playlist.tracks} errorMessage="Couldn't play this playlist" />
+                <CollectionPlaybackActions tracks={playlist.tracks} errorMessage="Couldn't play this playlist"
+                  onShuffle={(order) => reorderTracks(playlist.id, order)} />
                 <PlaylistDownloadButton tracks={playlist.tracks} />
               </View>
             ) : undefined
@@ -86,8 +117,8 @@ export default function PlaylistDetailScreen() {
                       showToast('Removed from playlist');
                     }}
                     onPress={() =>
-                      playList(playlist.tracks, getIndex() ?? 0).catch(() =>
-                        showToast("Couldn't play this track"),
+                      playList(playlist.tracks, getIndex() ?? 0).catch((err) =>
+                        showToast(playbackErrorMessage(err, "Couldn't play this track")),
                       )
                     }
                   />

@@ -26,7 +26,6 @@ import { knownRecording, matchesDuration, playableLocalFile, rankCandidates } fr
 import { extractFormat, searchVideos, type ExtractedFormat, type FlatCandidate } from './ytExtractor';
 import { searchMusicTracks } from './youtubeInnertube';
 import {
-  evictCachedSearch,
   evictCachedStream,
   getCachedSearch,
   getCachedStream,
@@ -149,6 +148,17 @@ const errorCode = (err: unknown): string | undefined =>
 
 export const isStreamNetworkError = (err: unknown): boolean => errorCode(err) === NETWORK_ERROR_CODE;
 
+export class RecordingUnavailableError extends Error {}
+
+export function playbackErrorMessage(err: unknown, fallback: string): string {
+  if (isStreamNetworkError(err)) return 'Couldn’t reach the audio provider. Check your connection and try again.';
+  if (err instanceof RecordingUnavailableError || errorCode(err) === 'E_YT_UNAVAILABLE') {
+    return 'The original recording is unavailable.';
+  }
+  if (errorCode(err) === 'E_YT_EXTRACT') return 'Couldn’t load audio for this recording. Try again in a moment.';
+  return fallback;
+}
+
 async function withNetworkRetry<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
@@ -191,6 +201,30 @@ function recordingRef(track: Track): FlatCandidate | undefined {
   };
 }
 
+async function resolveRecording(track: Track, match: FlatCandidate): Promise<StreamCandidate> {
+  const format = await resolveFormat(match.id).catch((err: unknown) => {
+    if (errorCode(err) === 'E_YT_UNAVAILABLE') throw new RecordingUnavailableError('Recording unavailable');
+    throw err;
+  });
+  const durationMs = format.durationMs || (match.durationSec ? match.durationSec * 1000 : undefined);
+  if (!matchesDuration(track.durationMs, durationMs)) throw new RecordingUnavailableError('Recording length does not match');
+  const source: ProviderRef = { provider: PROVIDER, id: match.id };
+  const stream: Stream = {
+    url: format.url,
+    protocol: 'https',
+    mimeType: format.container === 'm4a' ? 'audio/mp4' : undefined,
+    bitrateKbps: format.bitrateKbps,
+    codec: format.codec,
+    container: format.container,
+    durationMs,
+    source,
+  };
+  return {
+    id: match.id, title: match.title, durationMs, stream,
+    lastResolvedAtIso: new Date().toISOString(), failed: false, source,
+  };
+}
+
 // Resolve a playable stream using a catalog recording ID or a validated match.
 export async function resolveStreamCandidate(track: Track): Promise<StreamCandidate> {
   const key = resolveKey(track);
@@ -199,83 +233,22 @@ export async function resolveStreamCandidate(track: Track): Promise<StreamCandid
 
   const request = (async () => {
     const { query, cacheKey, durationSec } = buildSearchQuery(track);
-    const attempted = new Set<string>();
-    let failure: unknown = new Error('No matching recording found');
+    const original = recordingRef(track) ?? knownRecording(track) ?? getCachedSearch(cacheKey, durationSec);
+    if (original) return resolveRecording(track, original);
 
-    async function tryRecording(match: FlatCandidate): Promise<StreamCandidate | undefined> {
-      if (attempted.has(match.id)) return undefined;
-      attempted.add(match.id);
-      try {
-        const format = await resolveFormat(match.id);
-        const durationMs = format.durationMs || (match.durationSec ? match.durationSec * 1000 : undefined);
-        if (!matchesDuration(track.durationMs, durationMs)) throw new Error('Recording length does not match');
-
-        const source: ProviderRef = { provider: PROVIDER, id: match.id };
-        const stream: Stream = {
-          url: format.url,
-          protocol: 'https',
-          mimeType: format.container === 'm4a' ? 'audio/mp4' : undefined,
-          bitrateKbps: format.bitrateKbps,
-          codec: format.codec,
-          container: format.container,
-          durationMs,
-          source,
-        };
-        return {
-          id: match.id,
-          title: match.title,
-          durationMs,
-          stream,
-          lastResolvedAtIso: new Date().toISOString(),
-          failed: false,
-          source,
-        };
-      } catch (err) {
-        // A network outage does not invalidate a previously verified match.
-        if (errorCode(err) === NETWORK_ERROR_CODE) throw err;
-        failure = err;
-        return undefined;
-      }
-    }
-
-    const direct = knownRecording(track) ?? recordingRef(track);
-    if (direct) {
-      const resolved = await tryRecording(direct);
-      if (resolved) return resolved;
-      throw failure;
-    }
-
-    const cachedMatch = getCachedSearch(cacheKey, durationSec);
-    if (cachedMatch) {
-      const resolved = await tryRecording(cachedMatch);
-      if (resolved) return resolved;
-      evictCachedSearch(cacheKey, durationSec);
-    }
-
-    async function tryMatches(candidates: FlatCandidate[]): Promise<StreamCandidate | undefined> {
-      const matches = rankCandidates(track, candidates).filter(({ id }) => !attempted.has(id));
-      for (const match of matches.slice(0, 2)) {
-        const resolved = await tryRecording(match);
-        if (resolved) {
-          setCachedSearch(cacheKey, match, durationSec);
-          return resolved;
-        }
-      }
-      return undefined;
-    }
-
+    let musicMatches: FlatCandidate[] = [];
     try {
       const songs = await searchMusicTracks(query, 8);
-      const resolved = await tryMatches(songs.flatMap((song) => recordingRef(song) ?? []));
-      if (resolved) return resolved;
+      musicMatches = songs.flatMap((song) => recordingRef(song) ?? []);
     } catch (err) {
       if (errorCode(err) === NETWORK_ERROR_CODE) throw err;
-      failure = err;
     }
 
-    const resolved = await tryMatches(await withNetworkRetry(() => searchVideos(query)));
-    if (resolved) return resolved;
-    throw failure;
+    const match = rankCandidates(track, musicMatches)[0] ??
+      rankCandidates(track, await withNetworkRetry(() => searchVideos(query)))[0];
+    if (!match) throw new RecordingUnavailableError('No matching recording found');
+    setCachedSearch(cacheKey, match, durationSec);
+    return resolveRecording(track, match);
   })();
 
   resolveInflight.set(key, request);
@@ -298,24 +271,15 @@ export async function withResolvedStream(track: Track): Promise<Track> {
 // looked fine from the cache (CDN urls can be revoked earlier than the
 // assumed TTL). Evicts the specific stream-cache row first so the resolve
 // can't just hand back the same dead URL.
-export async function refreshStreamCandidate(track: Track): Promise<Track> {
-  // `track` is frequently a registry-recalled entry whose streamCandidates
-  // were already stripped before being remembered (see usePlayback's
-  // asMetadata) — in that case there's no track.streamCandidates[0] to read
-  // an id from, so the eviction below silently never ran and this handed
-  // back the exact same dead cached stream URL that just failed. Falling
-  // back to the cached search mapping finds the same video id without
-  // needing it to still be attached to the track.
+export async function refreshStreamCandidate(track: Track, failedRecordingId?: string): Promise<Track> {
   const { cacheKey, durationSec } = buildSearchQuery(track);
-  const staleId = (knownRecording(track) ?? recordingRef(track))?.id ??
-    getCachedSearch(cacheKey, durationSec)?.id;
-  if (staleId) {evictCachedStream(staleId);}
-  const candidate = await resolveStreamCandidate(track);
-  // Whatever was previously playing failed — that can be a missing/corrupt
-  // local download just as easily as a dead stream URL. mapTrack.ts's
-  // streamUrl() always prefers localFile over streamCandidates, so leaving a
-  // (possibly now-missing) local file reference in the returned track would
-  // silently undo this refresh by sending playback right back to it.
-  const { localFile, ...rest } = track;
-  return { ...rest, streamCandidates: [candidate] };
+  const saved = track.localFile?.mediaSource;
+  const id = failedRecordingId ?? (saved?.provider === PROVIDER ? saved.id : undefined);
+  const direct = recordingRef(track) ?? knownRecording(track);
+  const match = direct ?? (id ? { id, title: track.title, channel: '', durationSec: durationSec ?? 0 } :
+    getCachedSearch(cacheKey, durationSec));
+  if (!match) throw new RecordingUnavailableError('No original recording to retry');
+  evictCachedStream(match.id);
+  const candidate = await resolveRecording(track, match);
+  return { ...track, localFile: undefined, streamCandidates: [candidate] };
 }

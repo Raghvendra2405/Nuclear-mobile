@@ -54,7 +54,7 @@ export const useAuth = create<AuthState>()((set) => ({
       const cachedUser = await SecureStore.getItemAsync(USER_KEY).catch(() => null);
       try {
         const user = await fetchMe(token);
-        await SecureStore.setItemAsync(USER_KEY, JSON.stringify(user));
+        await SecureStore.setItemAsync(USER_KEY, JSON.stringify(user)).catch(() => {});
         set({ status: 'authed', token, user });
       } catch (err) {
         if (err instanceof NetworkError) {

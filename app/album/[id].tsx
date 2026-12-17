@@ -10,7 +10,7 @@ import { CollectionPlaybackActions } from '../../src/components/CollectionPlayba
 import { EmptyState } from '../../src/components/EmptyState';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
 import { TrackRow } from '../../src/components/TrackRow';
-import { type AlbumDetails, getAlbum } from '../../src/data/backend';
+import { type AlbumDetails, getAlbum, playbackErrorMessage } from '../../src/data/backend';
 import { usePlayback } from '../../src/playback/usePlayback';
 import { useHeroArtSize } from '../../src/responsive';
 import { showToast } from '../../src/stores/toast';
@@ -98,7 +98,7 @@ export default function AlbumScreen() {
                 key={`${track.source.provider}:${track.source.id}`}
                 track={track}
                 index={i}
-                onPress={() => playTrack(track, tracks).catch(() => showToast("Couldn't play this track"))}
+                  onPress={() => playTrack(track, tracks).catch((err) => showToast(playbackErrorMessage(err, "Couldn't play this track")))}
               />
             ))}
           </View>

@@ -9,10 +9,11 @@ import { CollectionPlaybackActions } from '../src/components/CollectionPlaybackA
 import { EmptyState } from '../src/components/EmptyState';
 import { DownloadButton } from '../src/components/DownloadButton';
 import { ScreenHeader } from '../src/components/ScreenHeader';
+import { playbackErrorMessage } from '../src/data/backend';
 import { playableLocalFile } from '../src/data/rank';
 import { trackId } from '../src/playback/mapTrack';
 import { usePlayback } from '../src/playback/usePlayback';
-import { downloadedTracks, useDownloads } from '../src/stores/downloads';
+import { downloadedTracks, isDownloadBusy, useDownloads } from '../src/stores/downloads';
 import { showToast } from '../src/stores/toast';
 import { colors } from '../src/theme';
 
@@ -25,6 +26,8 @@ export default function DownloadsScreen() {
   const remove = useDownloads((s) => s.remove);
   const tracks = downloadedTracks(items);
   const offlineTracks = tracks.filter((track) => playableLocalFile(track)?.fileUri);
+  const activity = Object.values(items).filter((item) =>
+    isDownloadBusy(item) || item.status === 'paused' || item.status === 'failed');
 
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -96,7 +99,7 @@ export default function DownloadsScreen() {
         right={headerRight}
       />
       <FlatList
-        data={tracks}
+        data={selecting ? tracks : [...activity.map((item) => item.track), ...tracks]}
         keyExtractor={(t) => trackId(t)}
         ListHeaderComponent={!selecting && offlineTracks.length > 0 ? (
           <View className="mb-3">
@@ -106,11 +109,25 @@ export default function DownloadsScreen() {
         contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 + insets.bottom, flexGrow: 1 }}
         renderItem={({ item }) => {
           const id = trackId(item);
+          const download = items[id];
+          if (download?.status !== 'done') {
+            return (
+              <View className="mb-2 flex-row items-center gap-3 rounded-2xl bg-surface px-4 py-3">
+                <View className="flex-1">
+                  <Text className="font-semibold text-foreground" numberOfLines={1}>{item.title}</Text>
+                  <Text className="text-sm text-muted">
+                    {download?.error ?? (download?.status === 'paused' ? 'Paused' : download?.status === 'queued' ? 'Waiting to download' : 'Downloading')}
+                  </Text>
+                </View>
+                <DownloadButton track={item} size={20} />
+              </View>
+            );
+          }
           const isSelected = selected.has(id);
           return (
             <Pressable
               onPress={() => selecting ? toggle(id) :
-                playTrack(item, tracks).catch(() => showToast("Couldn't play this track"))}
+                playTrack(item, tracks).catch((err) => showToast(playbackErrorMessage(err, "Couldn't play this track")))}
               onLongPress={() => {
                 if (!selecting) {
                   setSelecting(true);

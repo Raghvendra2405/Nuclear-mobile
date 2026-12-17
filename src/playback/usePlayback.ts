@@ -1,7 +1,7 @@
 import { stripResolutionState, type Track } from '@nuclearplayer/model';
 import { useCallback } from 'react';
 import TrackPlayer, {
-  RepeatMode,
+  RepeatMode, State,
 } from 'react-native-track-player';
 
 import { isStreamNetworkError, withResolvedStream } from '../data/backend';
@@ -12,7 +12,7 @@ import { useNowPlaying } from '../stores/nowPlaying';
 import { showToast } from '../stores/toast';
 import { toRNTPTrack, trackId } from './mapTrack';
 import { beginQueueSession, currentQueueSession, finishQueuePreparation, notifyQueueChanged, remember } from './queueRegistry';
-import { continueAfterContext, onContextTrackAdded } from './service';
+import { continueAfterContext, onContextTrackAdded, retryCurrentRecording } from './service';
 import { setupPlayer } from './setup';
 
 // Bumped at the start of every playTrack()/playList() call — the "most
@@ -68,6 +68,9 @@ function shuffled<T>(items: T[]): T[] {
   for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [out[i], out[j]] = [out[j], out[i]];
+  }
+  if (out.length > 1 && out.every((item, index) => item === items[index])) {
+    return [...out.slice(1), out[0]];
   }
   return out;
 }
@@ -151,14 +154,15 @@ export function usePlayback() {
     }
   }, [playQueue]);
 
-  const playList = useCallback(async (tracks: Track[], startIndex = 0) => {
+  const playList = useCallback(async (tracks: Track[], startIndex?: number) => {
     if (blockedByParty() || !tracks.length) return;
     const intent = ++playSeq;
     const np = useNowPlaying.getState();
     let offline = false;
+    let failure: unknown;
     np.setLoading(true);
     try {
-      for (let index = tracks[startIndex] ? startIndex : 0; index < tracks.length; index++) {
+      for (let index = startIndex ?? 0; index < tracks.length; index++) {
         if (intent !== playSeq) return;
         const track = asPlayable(tracks[index]);
         if (offline && !playableLocalFile(track)?.fileUri) continue;
@@ -166,19 +170,25 @@ export function usePlayback() {
         try {
           resolved = await withResolvedStream(track);
         } catch (err) {
+          if (startIndex != null) throw err;
+          failure ??= err;
           offline ||= isStreamNetworkError(err);
           continue;
         }
         if (intent === playSeq) await playQueue(resolved, intent, false, tracks.slice(index + 1), offline);
         return;
       }
-      throw new Error('Could not play any track in this list');
+      throw failure ?? new Error('Could not play any track in this list');
     } finally {
       if (intent === playSeq) np.setLoading(false);
     }
   }, [playQueue]);
 
-  const shuffleList = useCallback((tracks: Track[]) => playList(shuffled(tracks)), [playList]);
+  const shuffleList = useCallback((tracks: Track[], onShuffle?: (order: Track[]) => void) => {
+    const order = shuffled(tracks);
+    onShuffle?.(order);
+    return playList(order);
+  }, [playList]);
 
   // Append a single track to the end of the queue without interrupting
   // whatever's currently playing (no navigation, no radio-mode change). In a
@@ -214,6 +224,10 @@ export function usePlayback() {
       return;
     }
     await setupPlayer();
+    if ((await TrackPlayer.getPlaybackState()).state === State.Error) {
+      await retryCurrentRecording();
+      return;
+    }
     if (await TrackPlayer.getPlayWhenReady()) {
       await TrackPlayer.pause();
     } else {
@@ -237,7 +251,7 @@ export function usePlayback() {
     }
     return TrackPlayer.skipToPrevious().catch(() => {});
   }, []);
-  const seekTo = useCallback((seconds: number) => {
+  const seekTo = useCallback(async (seconds: number) => {
     const room = useSyncRoom.getState().room;
     if (room) {
       useSyncRoom.getState().seek(seconds * 1000);

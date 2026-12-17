@@ -1,4 +1,4 @@
-// Last.fm provider — recommendations ("similar tracks" / artist top tracks).
+// Last.fm track recommendations.
 // Enabled when EXPO_PUBLIC_LASTFM_API_KEY is set (read-only key, safe to embed).
 
 import type { ArtworkSet, ProviderRef, Track } from '@nuclearplayer/model';
@@ -59,23 +59,9 @@ export const getSimilarTracks = async (
     autocorrect: '1',
   })}`;
   const res = await fetchT(url);
-  if (!res.ok) return [];
-  const json = (await res.json()) as { similartracks?: { track?: LastfmSimilar[] } };
-  return (json.similartracks?.track ?? []).map(toTrack).filter((t) => t.artists.length > 0);
-};
-
-export const getArtistTopTracks = async (artist: string, limit = 20): Promise<Track[]> => {
-  if (!KEY) return [];
-  const url = `${API}?${qs({
-    method: 'artist.gettoptracks',
-    artist,
-    api_key: KEY,
-    format: 'json',
-    limit,
-    autocorrect: '1',
-  })}`;
-  const res = await fetchT(url);
-  if (!res.ok) return [];
-  const json = (await res.json()) as { toptracks?: { track?: LastfmSimilar[] } };
-  return (json.toptracks?.track ?? []).map(toTrack).filter((t) => t.artists.length > 0);
+  if (!res.ok) throw new Error(`Last.fm returned HTTP ${res.status}`);
+  const json = (await res.json()) as { error?: number; similartracks?: { track?: LastfmSimilar[] } };
+  if (json.error === 6) return [];
+  if (json.error) throw new Error(`Last.fm returned error ${json.error}`);
+  return (json.similartracks?.track ?? []).filter((item) => item.name?.trim() && item.artist?.name?.trim()).map(toTrack);
 };

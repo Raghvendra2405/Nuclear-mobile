@@ -1,9 +1,10 @@
 import type { Track } from '@nuclearplayer/model';
+import { File } from 'expo-file-system';
 import * as FileSystem from 'expo-file-system/legacy';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
-import { refreshStreamCandidate, resolveStreamCandidate, streamProxyUrl } from '../data/backend';
+import { isStreamNetworkError, RecordingUnavailableError, refreshStreamCandidate, resolveStreamCandidate, streamProxyUrl } from '../data/backend';
 import { playableLocalFile } from '../data/rank';
 import { trackId } from '../playback/mapTrack';
 import { useFavorites } from './favorites';
@@ -36,17 +37,20 @@ function stripLocalFile(id: string): void {
   }));
 }
 
-export type DownloadStatus = 'queued' | 'downloading' | 'done' | 'failed';
+export type DownloadStatus = 'queued' | 'downloading' | 'paused' | 'done' | 'failed';
 
 export type DownloadItem = {
   track: Track; // metadata; carries localFile.fileUri once done
   status: DownloadStatus;
   progress: number; // 0..1
+  error?: string;
 };
 
 type DownloadsState = {
   items: Record<string, DownloadItem>;
   download: (track: Track) => Promise<boolean>;
+  pause: (tracks: Track[]) => void;
+  stop: (tracks: Track[]) => void;
   remove: (track: Track) => Promise<void>;
   clear: () => void;
 };
@@ -58,10 +62,51 @@ export function isDownloaded(item?: DownloadItem): boolean {
   return item?.status === 'done' && Boolean(playableLocalFile(item.track)?.fileUri);
 }
 
+export function isDownloadBusy(item?: DownloadItem): boolean {
+  return item?.status === 'queued' || item?.status === 'downloading';
+}
+
+function downloadError(err: unknown): string {
+  const message = err instanceof Error ? err.message : '';
+  if (err instanceof RecordingUnavailableError) return 'This recording is unavailable.';
+  if (isStreamNetworkError(err) || /timeout|network|unknownhost|connection/i.test(message)) {
+    return 'The download lost its connection. Try again when you’re online.';
+  }
+  if (/ENOSPC|no space|disk full/i.test(message)) return 'There isn’t enough storage to download this song.';
+  if (/\bHTTP 429\b/i.test(message)) return 'The audio provider is limiting downloads. Try again in a moment.';
+  if (/\bHTTP (403|404|410)\b/i.test(message)) return 'The audio provider couldn’t deliver this recording.';
+  if (/\bHTTP 5\d\d\b/i.test(message)) return 'The audio provider is temporarily unavailable.';
+  return 'This song couldn’t be downloaded. Try again.';
+}
+
 const transfers = new Map<string, Promise<boolean>>();
+const controllers = new Map<string, AbortController>();
 const removals = new Map<string, Promise<void>>();
-let transferTail = Promise.resolve();
+const MAX_CONCURRENT_DOWNLOADS = 4;
+const waitingTransfers: (() => void)[] = [];
+let activeTransfers = 0;
+let preparingDirectory: Promise<void> | undefined;
 let fileSequence = 0;
+
+async function runTransfer(transfer: () => Promise<boolean>): Promise<boolean> {
+  await new Promise<void>((start) => {
+    if (activeTransfers === MAX_CONCURRENT_DOWNLOADS) {
+      waitingTransfers.push(start);
+    } else {
+      activeTransfers++;
+      start();
+    }
+  });
+
+  try {
+    return await transfer();
+  } finally {
+    // Hand the freed slot to the next queued track before accepting new work.
+    const next = waitingTransfers.shift();
+    if (next) next();
+    else activeTransfers--;
+  }
+}
 
 export const useDownloads = create<DownloadsState>()(
   persist(
@@ -72,18 +117,21 @@ export const useDownloads = create<DownloadsState>()(
         const id = trackId(track);
         const removing = removals.get(id);
         if (removing) return removing.then(() => get().download(track));
-        const pending = transfers.get(id);
-        if (pending) return pending;
         const previous = get().items[id];
+        const pending = transfers.get(id);
+        if (pending) {
+          if (previous?.status !== 'paused') return pending;
+          return pending.then(() => get().items[id] === previous && get().download(track));
+        }
         if (isDownloaded(previous)) return Promise.resolve(true);
 
         const meta = { ...track, streamCandidates: undefined, localFile: previous?.track.localFile };
         const queued: DownloadItem = { track: meta, status: 'queued', progress: 0 };
         const put = (item: DownloadItem) => set((s) => ({ items: { ...s.items, [id]: item } }));
+        const controller = new AbortController();
 
-        // A playlist can enqueue all its tracks at once. Only one transfer
-        // runs at a time, and overlapping requests share the same result.
-        const task = transferTail.then(async () => {
+        // Resolve each stream when its slot opens so URLs stay fresh.
+        const task = runTransfer(async () => {
           if (get().items[id] !== queued) return false;
           const active: DownloadItem = { ...queued, status: 'downloading' };
           put(active);
@@ -91,7 +139,11 @@ export const useDownloads = create<DownloadsState>()(
           try {
             let candidate = await resolveStreamCandidate(track);
             if (get().items[id] !== active) return false;
-            await ensureDir(DOWNLOADS_DIR);
+            // Parallel transfers share directory setup on the first download.
+            preparingDirectory ??= ensureDir(DOWNLOADS_DIR).finally(() => {
+              preparingDirectory = undefined;
+            });
+            await preparingDirectory;
             if (get().items[id] !== active) return false;
 
             const transfer = async () => {
@@ -99,17 +151,27 @@ export const useDownloads = create<DownloadsState>()(
               if (!stream?.url) throw new Error('No stream to download');
               const ext = safeExt(stream.container);
               dest = `${DOWNLOADS_DIR}${encodeURIComponent(id)}-${Date.now()}-${++fileSequence}.${ext}`;
-              return FileSystem.downloadAsync(streamProxyUrl(stream.url), dest);
+              const native = File.createDownloadTask(streamProxyUrl(stream.url), new File(dest), {
+                signal: controller.signal,
+              });
+              try {
+                const file = await native.downloadAsync();
+                if (!file) throw new Error('Download did not complete');
+                return file;
+              } finally {
+                native.release();
+              }
             };
-            let result = await transfer();
-            if ((result.status === 403 || result.status === 410) && get().items[id] === active) {
+            const result = await transfer().catch(async (err: unknown) => {
+              const expired = err instanceof Error && /\bHTTP (403|410)\b/i.test(err.message);
+              if (!expired || get().items[id] !== active) throw err;
               if (dest) await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
-              const refreshed = await refreshStreamCandidate(track);
-              if (get().items[id] !== active) return false;
+              const refreshed = await refreshStreamCandidate(track, candidate.id);
+              if (get().items[id] !== active) throw err;
               candidate = refreshed.streamCandidates?.[0] ?? candidate;
-              result = await transfer();
-            }
-            if (result.status < 200 || result.status >= 300 || get().items[id] !== active) {
+              return transfer();
+            });
+            if (get().items[id] !== active) {
               throw new Error('Download did not complete');
             }
 
@@ -126,21 +188,52 @@ export const useDownloads = create<DownloadsState>()(
               await FileSystem.deleteAsync(meta.localFile.fileUri, { idempotent: true }).catch(() => {});
             }
             return true;
-          } catch {
+          } catch (err) {
             if (dest) await FileSystem.deleteAsync(dest, { idempotent: true }).catch(() => {});
             if (get().items[id] === active) {
-              put(previous?.status === 'done' ? previous : { ...queued, status: 'failed' });
+              put({ ...queued, status: 'failed', error: downloadError(err) });
             }
             return false;
           }
         }).finally(() => {
-          if (transfers.get(id) === task) transfers.delete(id);
+          if (transfers.get(id) === task) {
+            transfers.delete(id);
+            controllers.delete(id);
+          }
         });
         transfers.set(id, task);
-        transferTail = task.then(() => {}, () => {});
+        controllers.set(id, controller);
         put(queued);
         return task;
       },
+
+      pause: (tracks) => set(({ items }) => {
+        const next = { ...items };
+        for (const track of tracks) {
+          const id = trackId(track);
+          const item = items[id];
+          if (!isDownloadBusy(item)) continue;
+          next[id] = { ...item, status: 'paused' };
+          // Resuming makes a fresh request for this recording's signed URL.
+          controllers.get(id)?.abort();
+        }
+        return { items: next };
+      }),
+
+      stop: (tracks) => set(({ items }) => {
+        const next = { ...items };
+        for (const track of tracks) {
+          const id = trackId(track);
+          const item = items[id];
+          if (!isDownloadBusy(item) && item?.status !== 'paused') continue;
+          if (item.track.localFile) next[id] = { ...item, status: 'done', progress: 1 };
+          else delete next[id];
+          controllers.get(id)?.abort();
+          controllers.delete(id);
+          transfers.delete(id);
+        }
+        return { items: next };
+      }),
 
       remove: async (track) => {
         const id = trackId(track);
@@ -168,6 +261,8 @@ export const useDownloads = create<DownloadsState>()(
       },
 
       clear: () => {
+        controllers.forEach((controller) => controller.abort());
+        controllers.clear();
         transfers.clear();
         removals.clear();
         set({ items: {} });

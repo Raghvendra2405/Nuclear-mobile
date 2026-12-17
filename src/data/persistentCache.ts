@@ -1,10 +1,8 @@
 // Two-layer persistent resolve cache (SQLite — scales fine to 10k+ rows,
 // unlike AsyncStorage/JSON-file approaches). Survives app restarts.
 //
-// Layer 1 (search_cache): "artist title" query -> matched video id + flat
-// metadata. No expiry — a video id doesn't go stale on its own. Self-heals:
-// if extraction later fails (video removed/private), the caller evicts this
-// row so the next resolve re-searches instead of retrying a dead id forever.
+// Layer 1 (search_cache): "artist title" query -> matched recording ID and
+// metadata. Keep this ID across retries so playback stays on that recording.
 //
 // Layer 2 (stream_cache): video id -> resolved CDN stream. TTL-bound — the
 // actual googlevideo URL expires in ~6h, so entries are kept well under that.
@@ -107,18 +105,6 @@ export function setCachedSearch(query: string, candidate: FlatCandidate, duratio
     // Best-effort cache write.
   }
 }
-// Called when a cached video id turns out to be dead (extraction failed) so
-// the next attempt re-searches instead of retrying the same id forever.
-export function evictCachedSearch(query: string, durationSec?: number): void {
-  const db = getDatabase();
-  if (!db) {return;}
-  try {
-    db.runSync('DELETE FROM search_cache WHERE query = ?', normQuery(query, durationSec));
-  } catch {
-    // ignore
-  }
-}
-
 type StreamRow = {
   url: string;
   codec: string;

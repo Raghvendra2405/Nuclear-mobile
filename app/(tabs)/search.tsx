@@ -8,7 +8,7 @@ import { ActivityIndicator, FlatList, Pressable, Text, TextInput, View } from 'r
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { TrackRow } from '../../src/components/TrackRow';
-import { searchBackend, type SearchType } from '../../src/data/backend';
+import { playbackErrorMessage, searchBackend, type SearchType } from '../../src/data/backend';
 import { trackId } from '../../src/playback/mapTrack';
 import { usePlayback } from '../../src/playback/usePlayback';
 import { useSearchHistory } from '../../src/stores/searchHistory';
@@ -87,8 +87,8 @@ function SearchContent({ initialQuery, initialCategory }: { initialQuery: string
     setResolvingId(trackId(track));
     try {
       await playTrack(track);
-    } catch {
-      if (playAttempt.current === attempt) showToast("Couldn't play this track");
+    } catch (err) {
+      if (playAttempt.current === attempt) showToast(playbackErrorMessage(err, "Couldn't play this track"));
     } finally {
       if (playAttempt.current === attempt) setResolvingId(null);
     }

@@ -88,6 +88,7 @@ async function loadMusicTracks(query: string): Promise<Track[]> {
 }
 
 function rethrowTagged(err: unknown): never {
+  if (err instanceof Error && 'code' in err && err.code === 'E_YT_UNAVAILABLE') throw err;
   const message = err instanceof Error ? err.message : String(err);
   const tagged = new Error(message) as Error & { code?: string };
   if (/network|fetch|timeout|ECONNRESET|ENOTFOUND|EAI_AGAIN/i.test(message)) {
@@ -129,7 +130,7 @@ export async function extract(videoId: string): Promise<ExtractedFormat> {
     const info = await withTimeout(yt.getBasicInfo(videoId, { client: IOS_CLIENT }), RESOLVE_TIMEOUT_MS);
 
     if (info.playability_status?.status !== 'OK') {
-      throw new Error(info.playability_status?.reason || 'Video unavailable');
+      throw Object.assign(new Error(info.playability_status?.reason || 'Video unavailable'), { code: 'E_YT_UNAVAILABLE' });
     }
 
     type RawFormat = {

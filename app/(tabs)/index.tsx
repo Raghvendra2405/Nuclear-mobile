@@ -17,6 +17,7 @@ import {
   getDashboard,
   getRecommendations,
   getTopPlaylists,
+  playbackErrorMessage,
   type PlaylistSummary,
 } from '../../src/data/backend';
 import { greeting } from '../../src/format';
@@ -64,7 +65,7 @@ export default function HomeScreen() {
   const [recommendations, setRecommended] = useState<Track[]>([]);
   const [loading, setLoading] = useState(true);
   const playFrom = (track: Track, tracks: Track[]) =>
-    playTrack(track, tracks).catch(() => showToast("Couldn't play this track"));
+    playTrack(track, tracks).catch((err) => showToast(playbackErrorMessage(err, "Couldn't play this track")));
 
   useFocusEffect(useCallback(() => {
     let cancelled = false;

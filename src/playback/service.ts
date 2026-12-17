@@ -2,10 +2,11 @@ import { stripResolutionState, type Track } from '@nuclearplayer/model';
 import TrackPlayer, { Event, State, type Track as RNTPTrack } from 'react-native-track-player';
 
 import { recordPlaybackProgress, resetPlaybackSample } from '../analytics/activity';
-import { getRecommendations, refreshStreamCandidate, withResolvedStream } from '../data/backend';
+import { getRecommendations, isStreamNetworkError, refreshStreamCandidate, withResolvedStream } from '../data/backend';
 import { useAutoplay } from '../stores/autoplay';
 import { useNowPlaying } from '../stores/nowPlaying';
 import { useRecentlyPlayed } from '../stores/recentlyPlayed';
+import { showToast } from '../stores/toast';
 import { useSyncRoom } from '../sync/store';
 import { toRNTPTrack, trackId } from './mapTrack';
 import {
@@ -13,20 +14,22 @@ import {
   recall, remember, setRadioMode, showAutoplaySuggestions, wasQueued,
 } from './queueRegistry';
 
-const RADIO_LOOKAHEAD = 2;
-const MAX_RESOLVES_PER_REFILL = 4;
+const RADIO_LOOKAHEAD = 10;
+const RADIO_RESOLVE_BATCH_SIZE = 3;
 type RadioBuffer = {
   session: number;
   suggestions: Track[];
   seed?: string;
-  previewRequested?: boolean;
   request?: Promise<void>;
 };
 let radio: RadioBuffer = { session: -1, suggestions: [] };
 
+function canRecommend(session: number): boolean {
+  return session === currentQueueSession() && useAutoplay.getState().enabled && !useSyncRoom.getState().room;
+}
+
 function canRefill(session: number): boolean {
-  return session === currentQueueSession() && isRadioMode() && !isPreparingQueue() &&
-    useAutoplay.getState().enabled && !useSyncRoom.getState().room;
+  return canRecommend(session) && isRadioMode() && !isPreparingQueue();
 }
 
 async function readQueue() {
@@ -37,62 +40,72 @@ async function readQueue() {
 async function fillRadio(buffer: RadioBuffer): Promise<void> {
   const initial = await readQueue();
   const active = initial.queue[initial.index];
-  const remaining = RADIO_LOOKAHEAD - initial.upcoming;
-  if (!canRefill(buffer.session) || !active || (remaining <= 0 && !buffer.previewRequested)) return;
+  if (!canRecommend(buffer.session) || !active) return;
   const model = recall(String(active.id)) ?? modelFromRntp(active);
   const artist = model.artists[0]?.name;
   if (!artist || !model.title) return;
 
   const ids = new Set(initial.queue.map((track) => track.id));
-  const unused = (track: Track) => !ids.has(`${track.source.provider}:${track.source.id}`) && !wasQueued(track);
+  const unused = (track: Track) => track.source.provider === 'lastfm' && !ids.has(trackId(track)) && !wasQueued(track);
   buffer.suggestions = buffer.suggestions.filter(unused);
   const seed = String(active.id);
-  if (!buffer.suggestions.length && buffer.seed !== seed) {
+  const needed = canRefill(buffer.session) ? Math.max(0, RADIO_LOOKAHEAD - initial.upcoming) : 0;
+  if (buffer.suggestions.length < RADIO_LOOKAHEAD + needed && buffer.seed !== seed) {
     buffer.seed = seed;
-    const suggestions = await getRecommendations(artist, model.title).catch(() => {
+    const suggestions = await getRecommendations(artist, model.title, 50).catch(() => {
       buffer.seed = undefined;
       return [];
     });
-    buffer.suggestions = suggestions.filter(unused);
+    const unique = new Map([...buffer.suggestions, ...suggestions.filter(unused)].map((song) => [trackId(song), song]));
+    buffer.suggestions = [...unique.values()];
   }
-  if (!canRefill(buffer.session)) return;
+  if (!canRecommend(buffer.session)) return;
+  showAutoplaySuggestions(buffer.session, buffer.suggestions);
 
-  const prepared: { model: Track; native: RNTPTrack }[] = [];
-  let tried = 0;
-  while (buffer.suggestions.length && prepared.length < remaining && tried < MAX_RESOLVES_PER_REFILL) {
+  while (buffer.suggestions.length && canRefill(buffer.session)) {
+    const current = await readQueue();
     if (!canRefill(buffer.session)) return;
-    // Only resolve as many streams as there is room for in the lookahead.
-    const candidates = buffer.suggestions.splice(0, Math.min(remaining - prepared.length, MAX_RESOLVES_PER_REFILL - tried));
-    tried += candidates.length;
+    const available = Math.min(RADIO_LOOKAHEAD - current.upcoming, RADIO_RESOLVE_BATCH_SIZE);
+    if (available <= 0) break;
+    const candidates = buffer.suggestions.splice(0, available);
     const resolved = await Promise.allSettled(candidates.map((track) => withResolvedStream(track)));
+    if (!canRefill(buffer.session)) return;
+    const latest = await readQueue();
+    if (!canRefill(buffer.session)) return;
+    const existing = new Set(latest.queue.map((track) => track.id));
+    const append: { model: Track; native: RNTPTrack }[] = [];
+    const deferred: Track[] = [];
     resolved.forEach((result, i) => {
-      if (result.status !== 'fulfilled') return;
+      if (result.status !== 'fulfilled') {
+        if (isStreamNetworkError(result.reason)) deferred.push(candidates[i]);
+        return;
+      }
       const native = toRNTPTrack(result.value);
-      if (!native || ids.has(native.id)) return;
-      ids.add(native.id);
-      prepared.push({ model: candidates[i], native });
+      if (!native || existing.has(native.id) || wasQueued(candidates[i])) return;
+      if (latest.upcoming + append.length >= RADIO_LOOKAHEAD) {
+        buffer.suggestions.push(candidates[i]);
+        return;
+      }
+      existing.add(native.id);
+      append.push({ model: candidates[i], native });
     });
+    if (append.length) {
+      remember(append.map(({ model }) => model));
+      await TrackPlayer.add(append.map(({ native }) => native));
+      notifyQueueChanged();
+      await resumeEndedQueue(buffer.session);
+    }
+    buffer.suggestions.unshift(...deferred);
+    if (canRecommend(buffer.session)) showAutoplaySuggestions(buffer.session, buffer.suggestions);
+    if (deferred.length) break;
   }
-  if (canRefill(buffer.session)) showAutoplaySuggestions(buffer.session, buffer.suggestions);
-  if (!prepared.length || !canRefill(buffer.session)) return;
-
-  const current = await readQueue();
-  const existing = new Set(current.queue.map((track) => track.id));
-  const append = prepared.filter(({ native }) => !existing.has(native.id))
-    .slice(0, Math.max(0, RADIO_LOOKAHEAD - current.upcoming));
-  if (!append.length || !canRefill(buffer.session)) return;
-  remember(append.map(({ model }) => model));
-  await TrackPlayer.add(append.map(({ native }) => native));
-  notifyQueueChanged();
 }
 
 export function refillRadio(requestPreview = false): Promise<void> {
   const session = currentQueueSession();
-  if (!isRadioMode() || !useAutoplay.getState().enabled || useSyncRoom.getState().room) return Promise.resolve();
+  if (!canRecommend(session) || (!requestPreview && !canRefill(session))) return Promise.resolve();
   if (radio.session !== session) radio = { session, suggestions: [] };
   const buffer = radio;
-  if (requestPreview) buffer.previewRequested = true;
-  if (!canRefill(session)) return Promise.resolve();
   buffer.request ??= fillRadio(buffer).catch(() => {}).finally(() => { buffer.request = undefined; });
   return buffer.request;
 }
@@ -172,6 +185,12 @@ async function autoQueueNext(): Promise<void> {
 const MAX_RETRIES_PER_TRACK = 2;
 let recovery: { session: number; entry: string; attempts: number; running: boolean } | undefined;
 
+export function retryCurrentRecording(): Promise<void> {
+  if (recovery?.running) return Promise.resolve();
+  recovery = undefined;
+  return onPlaybackError();
+}
+
 async function onPlaybackError(): Promise<void> {
   const session = currentQueueSession();
   if (useSyncRoom.getState().room) return;
@@ -193,19 +212,18 @@ async function onPlaybackError(): Promise<void> {
   };
   try {
     if (attempt.attempts >= MAX_RETRIES_PER_TRACK) {
-      const current = await readQueue();
-      if (!await stillCurrent() || current.index < 0) return;
-      if (current.upcoming === 0) await TrackPlayer.stop();
-      await TrackPlayer.remove(current.index);
-      notifyQueueChanged();
-      if (current.upcoming > 0 && session === currentQueueSession()) await TrackPlayer.play();
+      if (await stillCurrent()) {
+        await TrackPlayer.pause();
+        showToast(`Couldn’t play “${active.title ?? 'this song'}” after retrying.`);
+      }
       return;
     }
     attempt.attempts++;
     await new Promise((resolve) => setTimeout(resolve, 400 * attempt.attempts));
     if (!await stillCurrent()) return;
     const model = recall(String(active.id)) ?? modelFromRntp(active);
-    const refreshed = await refreshStreamCandidate(model).catch(() => null);
+    const failedRecordingId = typeof active.streamRecordingId === 'string' ? active.streamRecordingId : undefined;
+    const refreshed = await refreshStreamCandidate(model, failedRecordingId).catch(() => null);
     if (!await stillCurrent()) return;
     const replacement = refreshed && toRNTPTrack(refreshed);
     if (!replacement) {
@@ -320,14 +338,14 @@ export async function PlaybackService(): Promise<void> {
   TrackPlayer.addEventListener(Event.RemotePlay, () => {
     const room = useSyncRoom.getState().room;
     if (room) {useSyncRoom.getState().play(); return;}
-    TrackPlayer.play();
+    TrackPlayer.play().catch(() => {});
   });
   TrackPlayer.addEventListener(Event.RemotePause, () => {
     const room = useSyncRoom.getState().room;
     if (room) {useSyncRoom.getState().pause(); return;}
-    TrackPlayer.pause();
+    TrackPlayer.pause().catch(() => {});
   });
-  TrackPlayer.addEventListener(Event.RemoteStop, () => TrackPlayer.stop());
+  TrackPlayer.addEventListener(Event.RemoteStop, () => TrackPlayer.stop().catch(() => {}));
   TrackPlayer.addEventListener(Event.RemoteNext, () => {
     const room = useSyncRoom.getState().room;
     if (room) {useSyncRoom.getState().skipTo(room.currentIndex + 1); return;}
@@ -339,14 +357,10 @@ export async function PlaybackService(): Promise<void> {
     TrackPlayer.skipToPrevious().catch(() => {});
   });
   TrackPlayer.addEventListener(Event.RemoteSeek, ({ position }) =>
-    TrackPlayer.seekTo(position),
+    TrackPlayer.seekTo(position).catch(() => {}),
   );
-  TrackPlayer.addEventListener(Event.RemoteJumpForward, async ({ interval }) => {
-    const position = (await TrackPlayer.getProgress()).position;
-    await TrackPlayer.seekTo(position + interval);
-  });
-  TrackPlayer.addEventListener(Event.RemoteJumpBackward, async ({ interval }) => {
-    const position = (await TrackPlayer.getProgress()).position;
-    await TrackPlayer.seekTo(Math.max(0, position - interval));
-  });
+  TrackPlayer.addEventListener(Event.RemoteJumpForward, ({ interval }) =>
+    TrackPlayer.getProgress().then(({ position }) => TrackPlayer.seekTo(position + interval)).catch(() => {}));
+  TrackPlayer.addEventListener(Event.RemoteJumpBackward, ({ interval }) =>
+    TrackPlayer.getProgress().then(({ position }) => TrackPlayer.seekTo(Math.max(0, position - interval))).catch(() => {}));
 }

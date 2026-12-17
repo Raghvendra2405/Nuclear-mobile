@@ -10,7 +10,7 @@ import { EmptyState } from '../../src/components/EmptyState';
 import { PlaylistDownloadButton } from '../../src/components/PlaylistDownloadButton';
 import { ScreenHeader } from '../../src/components/ScreenHeader';
 import { TrackRow } from '../../src/components/TrackRow';
-import { getPlaylistDetail, type PlaylistDetail } from '../../src/data/backend';
+import { getPlaylistDetail, playbackErrorMessage, type PlaylistDetail } from '../../src/data/backend';
 import { usePlayback } from '../../src/playback/usePlayback';
 import { useHeroArtSize } from '../../src/responsive';
 import { showToast } from '../../src/stores/toast';
@@ -85,7 +85,13 @@ export default function TopPlaylistScreen() {
             <Text className="mt-1 text-sm text-muted">{tracks.length} tracks</Text>
             {tracks.length > 0 && (
               <View className="mt-4 gap-2 self-stretch">
-                <CollectionPlaybackActions tracks={tracks} errorMessage="Couldn't play this playlist" />
+                <CollectionPlaybackActions
+                  tracks={tracks}
+                  errorMessage="Couldn't play this playlist"
+                  onShuffle={(order) => setResponse((state) => state?.id === id && state.playlist
+                    ? { ...state, playlist: { ...state.playlist, tracks: order } }
+                    : state)}
+                />
                 <PlaylistDownloadButton tracks={tracks} />
               </View>
             )}
@@ -95,7 +101,7 @@ export default function TopPlaylistScreen() {
             <TrackRow
               track={item}
               index={index}
-              onPress={() => playList(tracks, index).catch(() => showToast("Couldn't play this track"))}
+              onPress={() => playList(tracks, index).catch((err) => showToast(playbackErrorMessage(err, "Couldn't play this track")))}
             />
           )}
         />

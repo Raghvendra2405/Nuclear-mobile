@@ -19,6 +19,8 @@ import { useAuth } from './store';
 // app/_layout.tsx — when unauthenticated, this component is the *entire*
 // rendered tree, so there's no route to the real app to slip through.
 type Mode = 'login' | 'register' | 'verify' | 'forgot' | 'reset';
+const validEmail = (email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+const validCode = (code: string) => /^\d{6}$/.test(code.trim());
 
 const Field: FC<{
   label: string;
@@ -91,6 +93,8 @@ export const AuthFlow: FC = () => {
   const setSession = useAuth((s) => s.setSession);
 
   const handleLogin = async () => {
+    if (!validEmail(loginEmail)) return setError('Enter a valid email address.');
+    if (!loginPassword) return setError('Enter your password.');
     setError(null);
     setLoading(true);
     try {
@@ -103,6 +107,9 @@ export const AuthFlow: FC = () => {
   };
 
   const handleRegister = async () => {
+    if (username.trim().length < 3) return setError('Use at least 3 characters for your username.');
+    if (!validEmail(email)) return setError('Enter a valid email address.');
+    if (password.length < 8) return setError('Use at least 8 characters for your password.');
     setError(null);
     setLoading(true);
     try {
@@ -118,6 +125,7 @@ export const AuthFlow: FC = () => {
 
   const handleVerify = async () => {
     if (!otpToken) {return;}
+    if (!validCode(code)) return setError('Enter the 6-digit verification code.');
     setError(null);
     setLoading(true);
     try {
@@ -131,22 +139,28 @@ export const AuthFlow: FC = () => {
   };
 
   const handleResend = async () => {
-    if (!otpToken) {return;}
+    if (!otpToken || loading) {return;}
     setError(null);
+    setLoading(true);
     try {
       const { otpToken: token } = await api.resendOtp(otpToken);
       setOtpToken(token);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not resend the code.');
+    } finally {
+      setLoading(false);
     }
   };
 
   const handleForgotPassword = async () => {
+    if (loading) return;
+    if (!validEmail(forgotEmail)) return setError('Enter a valid email address.');
     setError(null);
     setLoading(true);
     try {
       const { otpToken: token } = await api.forgotPassword(forgotEmail.trim());
-      setResetOtpToken(token);
+      setResetOtpToken(token ?? null);
+      setResetCode('');
       setMode('reset');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send a reset code.');
@@ -156,7 +170,9 @@ export const AuthFlow: FC = () => {
   };
 
   const handleResetPassword = async () => {
-    if (!resetOtpToken) {return;}
+    if (!validCode(resetCode)) return setError('Enter the 6-digit reset code.');
+    if (newPassword.length < 8) return setError('Use at least 8 characters for your new password.');
+    if (!resetOtpToken) return setError('That reset code is invalid or expired. Request a new code.');
     setError(null);
     setLoading(true);
     try {
@@ -166,17 +182,6 @@ export const AuthFlow: FC = () => {
       setError(err instanceof Error ? err.message : 'Could not reset your password.');
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleResendReset = async () => {
-    if (!resetOtpToken) {return;}
-    setError(null);
-    try {
-      const { otpToken: token } = await api.resendOtp(resetOtpToken);
-      setResetOtpToken(token);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not resend the code.');
     }
   };
 
@@ -280,6 +285,7 @@ export const AuthFlow: FC = () => {
 
         {mode === 'reset' && (
           <>
+            <Text className="mb-4 text-sm text-muted">If this email is registered, you’ll receive a reset code.</Text>
             <Field
               label="Reset Code"
               value={resetCode}
@@ -288,8 +294,11 @@ export const AuthFlow: FC = () => {
             />
             <Field label="New Password" value={newPassword} onChangeText={setNewPassword} secure />
             <PrimaryButton label="Reset Password" onPress={handleResetPassword} loading={loading} />
-            <Pressable className="mt-5 items-center" onPress={handleResendReset}>
+            <Pressable className="mt-5 items-center" disabled={loading} onPress={handleForgotPassword}>
               <Text className="text-sm font-semibold text-primary">Resend code</Text>
+            </Pressable>
+            <Pressable className="mt-5 items-center" onPress={() => { setError(null); setMode('forgot'); }}>
+              <Text className="text-sm text-muted">Change email address</Text>
             </Pressable>
           </>
         )}

@@ -11,7 +11,7 @@ import {
   getDiscovery,
   search,
 } from '../providers/itunes';
-import { getArtistTopTracks, getSimilarTracks, lastfmEnabled } from '../providers/lastfm';
+import { getSimilarTracks, lastfmEnabled } from '../providers/lastfm';
 import { getLyrics } from '../providers/lyrics';
 import {
   getMusicBrainzAlbum,
@@ -195,41 +195,12 @@ export const getRecommendationsMeta = (
   limit = 20,
 ): Promise<Track[]> => {
   const lim = Math.min(Math.max(limit, 1), 50);
-  // Persistent, not just in-memory: re-fetching "similar songs" from Last.fm
-  // on every cold start wastes battery (radio wake) and data for no real
-  // freshness benefit, so this survives app restarts. 24h, not forever —
-  // recommendations do drift over time unlike a resolved video id.
+  const title = track?.trim();
+  if (!artist.trim() || !title || !lastfmEnabled()) return Promise.resolve([]);
   return cachedPersistent(
-    `rec:${artist.trim().toLowerCase()}:${(track ?? '').trim().toLowerCase()}:${lim}`,
+    `lastfm:similar:${normalizeName(artist)}:${normalizeName(title)}:${lim}`,
     24 * 60 * 60 * 1000,
-    async () => {
-      let result: Track[] = [];
-      // Each earlier stage's failure is swallowed so the chain actually falls
-      // through as intended — previously a transient Last.fm network error
-      // on the first call threw straight out of this producer, skipping the
-      // fallbacks entirely instead of trying them. The final stage is left
-      // uncaught: if everything fails, this should throw rather than cache
-      // an empty result for 24h.
-      if (track?.trim() && lastfmEnabled()) {
-        try {
-          result = await getSimilarTracks(artist.trim(), track.trim(), lim);
-        } catch {
-          // fall through to the next source
-        }
-      }
-      if (result.length === 0 && lastfmEnabled()) {
-        try {
-          result = await cached(`artist-top:${artist.trim().toLowerCase()}:${lim}`, 60 * 60_000,
-            () => getArtistTopTracks(artist.trim(), lim));
-        } catch {
-          // fall through
-        }
-      }
-      if (result.length === 0) {
-        result = await getDiscoveryTracks(artist, lim);
-      }
-      return result;
-    },
+    () => getSimilarTracks(artist.trim(), title, lim),
   );
 };
 

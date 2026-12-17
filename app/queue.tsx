@@ -19,6 +19,7 @@ import { EmptyState } from '../src/components/EmptyState';
 import { ScreenHeader } from '../src/components/ScreenHeader';
 import { artworkUrl, trackId } from '../src/playback/mapTrack';
 import { currentQueueSession, notifyQueueChanged, usePlaybackQueue } from '../src/playback/queueRegistry';
+import { playbackErrorMessage } from '../src/data/backend';
 import { refillRadio } from '../src/playback/service';
 import { usePlayback } from '../src/playback/usePlayback';
 import { useAutoplay } from '../src/stores/autoplay';
@@ -182,16 +183,17 @@ export default function QueueScreen() {
                 )}
               </>
             }
-            ListFooterComponent={autoplayEnabled && !inParty && suggestions.length > 0 ? (
+            ListFooterComponent={autoplayEnabled && !inParty && activeId ? (
               <View>
                 <Text className="mb-1 mt-6 px-3 text-xs font-semibold uppercase tracking-widest text-muted">
-                  Autoplay suggestions
+                  Last.fm recommendations
                 </Text>
+                {suggestions.length === 0 && <Text className="px-3 py-2 text-muted">No recommendations to show right now.</Text>}
                 {suggestions.map((song) => (
                   <Row
                     key={trackId(song)}
                     track={{ title: song.title, artist: formatArtistNames(song.artists), artwork: artworkUrl(song) }}
-                    onPress={() => playTrack(song).catch(() => showToast("Couldn't play this track"))}
+                    onPress={() => playTrack(song).catch((err) => showToast(playbackErrorMessage(err, "Couldn't play this track")))}
                   />
                 ))}
               </View>

@@ -68,7 +68,7 @@ export const notifyQueueChanged = () => usePlaybackQueue.setState(({ revision })
 
 export function showAutoplaySuggestions(session: number, tracks: Track[]): void {
   if (session !== queueSession) return;
-  const suggestions = tracks.slice(0, 8);
+  const suggestions = tracks.slice(0, 10);
   const previous = usePlaybackQueue.getState().autoplaySuggestions;
   if (suggestions.length === previous.length && suggestions.every((track, index) => track === previous[index])) return;
   usePlaybackQueue.setState({ autoplaySuggestions: suggestions });

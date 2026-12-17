@@ -31,7 +31,6 @@
     "collection": "Collection",
     "favoriteAlbums": "Favorite albums",
     "favoriteTracks": "Favorite tracks",
-    "favoriteArtists": "Favorite artists",
     "playlists": "Playlists",
     "history": "History",
     "sources": "Sources"
@@ -103,11 +102,6 @@
       "title": "Favorite tracks",
       "empty": "No favorite tracks yet",
       "emptyDescription": "Tracks you mark as favorites will appear here"
-    },
-    "artists": {
-      "title": "Favorite artists",
-      "empty": "No favorite artists yet",
-      "emptyDescription": "Artists you mark as favorites will appear here"
     }
   },
   "playlists": {

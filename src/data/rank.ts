@@ -67,9 +67,9 @@ export function knownRecording(track: Track): FlatCandidate | undefined {
 }
 
 export function playableLocalFile(track: Track): Track['localFile'] {
-  const known = knownRecording(track);
+  const originalId = track.source.provider === 'youtube' ? track.source.id : knownRecording(track)?.id;
   const file = track.localFile;
-  if (known && (file?.mediaSource?.provider !== 'youtube' || file.mediaSource.id !== known.id)) {
+  if (originalId && (file?.mediaSource?.provider !== 'youtube' || file.mediaSource.id !== originalId)) {
     return undefined;
   }
   return file;
